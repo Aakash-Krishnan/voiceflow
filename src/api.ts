@@ -1,7 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 
 export type Settings = {
+  /** The one chosen by hand. With auto-detect, the one to fall back on. */
   language: string;
+  auto_language: boolean;
+  /** The languages the user speaks: what auto-detect chooses among. */
+  languages: string[];
   device: string;
   hold_shortcut: string;
   toggle_shortcut: string;
@@ -32,6 +36,8 @@ export type Status = {
   sounds: boolean;
   /** The bar is to show the words: they are not, or may not be, going into a text box as they come. */
   preview: boolean;
+  /** With auto-detect, the language it found, once it has. */
+  language: string | null;
 };
 
 /** The words heard so far, while listening: those that have settled and those that may still change. */
@@ -46,15 +52,23 @@ export type BarState = {
   shortcut: string;
   /** The language to be spoken. */
   language: string;
+  /** It is found out at each dictation, among `spoken`. */
+  auto: boolean;
+  /** The languages the user speaks. */
+  spoken: string[];
   /** Why VoiceFlow can't be used as set up, in a few words. */
   problem: string | null;
 };
 
 export const api = {
   settings: () => invoke<Settings>("get_settings"),
-  /** Saves everything but the language. Every change to the settings also comes as a "settings" event. */
+  /** Saves everything but the choice of languages. Every change to the settings also comes as a "settings" event. */
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
   setLanguage: (language: string) => invoke<void>("set_language", { language }),
+  /** Turns auto-detect on: each dictation finds out which of the languages spoken it is in. */
+  setAuto: () => invoke<void>("set_auto"),
+  /** Adds a language to those the user speaks, or takes it off. */
+  setSpoken: (language: string, spoken: boolean) => invoke<void>("set_spoken", { language, spoken }),
   pauseShortcuts: (paused: boolean) => invoke<void>("pause_shortcuts", { paused }),
   startupProblem: () => invoke<string | null>("startup_problem"),
   devices: () => invoke<string[]>("devices"),

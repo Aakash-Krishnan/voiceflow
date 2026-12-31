@@ -64,7 +64,8 @@ Turn them off with "Always show the bar" in Settings: the Flow Bar then appears 
 ### Choosing the language
 
 Click the language button for a list: first the languages that are ready, then all the others with the size of their
-download. Each dictation uses one language; English is the default and is included, with Russian and Ukrainian.
+download. Each dictation uses one language; English is the default, chosen by hand, and
+is included, with Russian and Ukrainian. Auto-detect is at the top of the list.
 
 - Type to search by the English name, the language's own name (such as Deutsch or हिन्दी) or its code; accents and
   capitals don't matter. Up and Down move, Enter chooses, Esc clears the search and then closes the list.
@@ -80,6 +81,21 @@ download. Each dictation uses one language; English is the default and is includ
   it again.
 
 The same choice is in Settings, and the two stay in step.
+
+### Auto-detect
+
+VoiceFlow can find out at each dictation which of **your** languages you are speaking. The button then says "Auto".
+
+- "Languages I speak", in Settings, is what it chooses from. It starts with your language and English, and a language
+  you choose by hand joins it. Only languages whose model is on your computer count; removing a model removes its
+  languages. It needs two that sound different: variants such as two kinds of Arabic count as one.
+- It listens to about a second and a half of speech before it decides, and longer (up to about four) when unsure, so
+  the first words appear about a second later than with a fixed language. Very short or unclear speech is taken to be
+  in the language you used last. The whole dictation stays in the language chosen, and the bar names it.
+- A download that finishes while Auto is on adds its language and leaves Auto on. Choosing a language by hand turns it
+  off.
+- A wrong guess is possible. It has been tried with English recordings only; telling other languages apart is **not
+  tested**. If it happens, use Retry in History or choose the language by hand.
 
 ## Text while you speak
 
@@ -177,9 +193,15 @@ This makes an installer (NSIS on Windows, a disk image on macOS 13.3 or newer). 
 
 ## Credits and licences
 
+VoiceFlow is free to use, change and share under the [Apache License 2.0](LICENSE). Copyright 2026 the VoiceFlow
+authors. It is built on:
+
 - [tinyasr](https://github.com/dkaraush/tinyasr) does the speech recognition. The code and models are under the
   Apache License 2.0; a copy is in [`vendor/tinyasr/LICENSE`](vendor/tinyasr/LICENSE). Its authors state that the
   models were trained primarily on [YODAS v3](https://huggingface.co/datasets/espnet/yodas3) (ESPnet,
   [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)), a corpus of Creative Commons-licensed YouTube audio;
   see the dataset card for per-source attribution.
+- Auto-detect uses tinylid, the language detector that is part of tinyasr (Apache License 2.0, the same copy of the
+  licence). It is a small Whisper-tiny style encoder ([Whisper](https://github.com/openai/whisper) is by OpenAI, MIT
+  License).
 - [Silero VAD](https://github.com/snakers4/silero-vad) finds the speech in a recording. MIT License.
