@@ -1,0 +1,19 @@
+VoiceFlow
+Copyright 2026 the VoiceFlow authors
+Licensed under the Apache License 2.0; see LICENSE.
+
+This product includes:
+
+tinyasr and tinylid, code and speech models
+  https://github.com/dkaraush/tinyasr
+  Apache License 2.0
+  The models were trained primarily on YODAS v3 (ESPnet, CC BY 3.0),
+  https://huggingface.co/datasets/espnet/yodas3
+
+Silero VAD, voice activity detection
+  https://github.com/snakers4/silero-vad
+  MIT License, Copyright (c) 2020-present Silero Team
+
+Tauri, React and other open source libraries, listed with their versions in
+package-lock.json and src-tauri/Cargo.lock at
+https://github.com/Aakash-Krishnan/voiceflow

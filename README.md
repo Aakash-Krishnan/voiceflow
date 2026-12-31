@@ -5,6 +5,25 @@ using while you talk. Speech is recognized on your computer. "VoiceFlow" is a wo
 
 Windows is the platform being developed on. macOS is **not tested** yet.
 
+## Install on Windows
+
+You need 64-bit Windows 10 or 11, a microphone and about 100 MB of space. No account and no administrator rights are
+needed.
+
+1. Run `VoiceFlow_<version>_x64-setup.exe`.
+2. Windows may say "Windows protected your PC", because the installer isn't signed with a paid certificate yet. If you
+   got the file from someone you trust, choose **More info**, then **Run anyway**.
+3. If the PC doesn't have Microsoft's WebView2, which most have, the installer downloads it.
+4. When VoiceFlow opens, click into any text box, hold Ctrl+Shift and speak.
+
+English, Russian and Ukrainian work right away, without internet. Other languages are downloaded when you choose them.
+
+To update, quit VoiceFlow from its icon near the clock and run the newer installer: history and settings are kept. To
+remove it, use Windows Settings > Apps. The uninstaller asks whether to delete your dictations and settings too.
+
+To make the installer yourself: `npm run tauri build -- --bundles nsis`. It ends up in
+`src-tauri/target/release/bundle/nsis/`.
+
 ## Shortcuts
 
 | Action | Default on Windows | Default on a Mac |
