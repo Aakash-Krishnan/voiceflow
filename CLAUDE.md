@@ -39,6 +39,16 @@ Ask Sky before changing any of these.
 
 All code follows the `desktop-app-conventions` skill.
 
+## Branches
+
+- `main` is production. `staging` is pre-production. Nobody pushes to either directly.
+- Work on `feature/...`, `fix/...` or `chore/...` branches, made from the latest `staging`.
+- Open a pull request into `staging`. When `staging` has been tried and is ready to release, open one from `staging` into `main`.
+- The checks must pass before merging. Merge features into `staging` with a squash, and `staging` into `main` with a merge commit, so that the two stay in step.
+- Sky merges, or tells Claude to.
+- GitHub enforces this with a ruleset on each branch: no direct or forced pushes, no deleting, and both checks must pass. A hook in `.githooks/` refuses such a push earlier, on a computer where `npm install` has run.
+- The repository is public: never commit personal details, keys, recordings or dictated text.
+
 ## Commands
 
 | Command | Does |
