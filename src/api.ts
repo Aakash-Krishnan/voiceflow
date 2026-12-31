@@ -11,8 +11,12 @@ export type Settings = {
   toggle_shortcut: string;
   paste_shortcut: string;
   copy_shortcut: string;
+  /** Push to talk with the mouse too. Empty: off. */
+  mouse_button: "" | "middle" | "back" | "forward";
   cleanup: boolean;
   smart_format: boolean;
+  /** "Press enter" at the end of a dictation presses Enter. */
+  press_enter: boolean;
   sounds: boolean;
   mute_others: boolean;
   keep_audio: boolean;

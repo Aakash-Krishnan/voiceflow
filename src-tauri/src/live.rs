@@ -250,6 +250,11 @@ impl Live {
         self.give(raw, &target)
     }
 
+    /// For a beginning of the recognized words, whose end is not the end of the dictation.
+    fn inside(&self) -> Options {
+        Options { press_enter: false, ..self.options }
+    }
+
     /// [`text::process`] for the beginning of a text: ends whose outcome depends on what follows are left off.
     fn processed_start(&self, pieces: &[&Piece]) -> String {
         let cleanup = self.options.cleanup;
@@ -277,6 +282,9 @@ impl Live {
         let raw = join(pieces[..n].iter().copied());
         let formats = self.options.formats(&self.lang);
         let mut cleaned = if cleanup { text::cleaned(&raw, &self.lang, formats) } else { raw.trim().to_string() };
+        if self.options.enters(&self.lang) {
+            cleaned = text::hold_enter(&cleaned).to_string();
+        }
         if formats {
             cleaned = smart::start(&cleaned);
         }
@@ -305,7 +313,7 @@ impl Live {
             place += 1;
         }
         let dealt = join(&spoken(&said[..place]));
-        let whole = tokens(&text::process(&dealt, &self.lang, self.options, &self.words, &self.snippets));
+        let whole = tokens(&text::process(&dealt, &self.lang, self.inside(), &self.words, &self.snippets));
         // A word to come may have ruled out what was done to the end, such as a correction. Then `whole` is not how
         // `target` begins, or `target` does not go on with the next recognized word.
         let goes_on = match (target.get(whole.len()), said.get(place)) {
@@ -334,14 +342,18 @@ impl Live {
         at
     }
 
-    /// [`Live::place`] with the `more` words that follow the first `place` as context: they are formatted along and
-    /// taken off again. Nothing if the rest still does not begin `target`.
+    /// [`Live::place`] with the `more` words that follow the first `place` as context: they are formatted along, and
+    /// what they become is taken off again. A snippet or the dictionary may make that other words than those said.
+    /// Nothing if the rest still does not begin `target`.
     fn with_context(&self, said: &[Token], place: usize, more: usize, target: &[Token]) -> Option<usize> {
-        let context = said.get(place..place + more)?;
-        let text = join(&spoken(&said[..place + more]));
-        let made = tokens(&text::process(&text, &self.lang, self.options, &self.words, &self.snippets));
-        let (rest, end) = made.split_at(made.len().checked_sub(more)?);
-        let found = same_start(end, context) == more && !rest.is_empty() && same_start(rest, target) == rest.len();
+        let made = |words: &[Token]| {
+            tokens(&text::process(&join(&spoken(words)), &self.lang, self.inside(), &self.words, &self.snippets))
+        };
+        let context = made(said.get(place..place + more)?);
+        let whole = made(&said[..place + more]);
+        let (rest, end) = whole.split_at(whole.len().checked_sub(context.len())?);
+        let found =
+            same_start(end, &context) == context.len() && !rest.is_empty() && same_start(rest, target) == rest.len();
         found.then_some(rest.len())
     }
 
@@ -351,12 +363,15 @@ impl Live {
     /// If there is no such one, the longest that ends in the last word of `target`, or all of them.
     fn behind(&self, raw: &str, target: &[Token]) -> Vec<Token> {
         let mut said = tokens(raw);
+        // A word of symbols only, such as a snippet's "[↵]", counts as written: without it, the words that are held
+        // back to make it would pass for typed. A list marker does not.
+        let name = |t: &Token| Some(key(&t.text)).filter(|k| !k.is_empty()).unwrap_or_else(|| t.text.clone());
         let ending = |tokens: &[Token]| {
-            let words = tokens.iter().rev().map(|t| key(&t.text)).filter(|w| !w.is_empty());
+            let words = tokens.iter().rev().filter(|t| !list_marker(t)).map(name);
             words.take(3).collect::<Vec<_>>()
         };
         let wanted = ending(target);
-        let count = |tokens: &[Token], word: &str| tokens.iter().filter(|t| key(&t.text) == word).count();
+        let count = |tokens: &[Token], word: &str| tokens.iter().filter(|t| name(t) == word).count();
         let ends_alike =
             |made: &[Token]| ending(made) == wanted && wanted.iter().all(|w| count(made, w) <= count(target, w));
         // Nothing held back, as most of the time: no need to format anything.
@@ -366,9 +381,9 @@ impl Live {
         let least = said.len().saturating_sub(HELD);
         let found = (least + 1..=said.len()).rev().find(|&n| {
             let text = join(&spoken(&said[..n]));
-            ends_alike(&tokens(&text::process(&text, &self.lang, self.options, &self.words, &self.snippets)))
+            ends_alike(&tokens(&text::process(&text, &self.lang, self.inside(), &self.words, &self.snippets)))
         });
-        let last = || said.iter().rposition(|t| Some(&key(&t.text)) == wanted.first()).map(|i| i + 1);
+        let last = || said.iter().rposition(|t| Some(&name(t)) == wanted.first()).map(|i| i + 1);
         let n = found.or_else(last).unwrap_or(said.len());
         said.truncate(n);
         said
@@ -469,7 +484,7 @@ mod tests {
         Snippet { id: 0, trigger: trigger.into(), body: body.into() }
     }
 
-    const OPTIONS: Options = Options { cleanup: true, smart_format: true };
+    const OPTIONS: Options = Options { cleanup: true, smart_format: true, press_enter: false };
 
     fn live() -> Live {
         let words = vec![word("Priyanka Raghunathan", Some("Priyankara Gunathan")), word("GitHub", None)];
@@ -537,6 +552,168 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn with_press_enter_the_pieces_add_up_to_the_text_without_the_command() {
+        for raw in [
+            "Sounds good. Press enter.",
+            "Sounds good, press enter",
+            "See you there press enter",
+            "Press enter.",
+            "Press enter to continue and then wait for the page.",
+            "Press the green button. I will press on. Then press, enter the code.",
+            "Please press",
+            "My sign off. Press enter.",
+            "Bullet point milk. Bullet point eggs. Press enter.",
+            "Things to buy, bullet point milk, bullet point press enter buttons. Thanks.",
+            "First, open it. Second, press enter. Third, close it. Press enter.",
+            "Thanks. New line. Press enter.",
+            "We met on Thursday, no, Friday, press enter.",
+            "Send it to my email, um, press enter.",
+            "Press um enter",
+            "Press enter press enter.",
+        ] {
+            for commit in [true, false] {
+                for (cleanup, smart_format) in [(true, true), (true, false), (false, true), (false, false)] {
+                    let options = Options { cleanup, smart_format, press_enter: true };
+                    let mut live = live();
+                    live.options = options;
+                    let given = replay(&mut live, raw, commit);
+                    let whole = text::process(raw, "en", options, &live.words, &live.snippets);
+                    assert_eq!(given.concat(), whole, "{raw} {commit} {cleanup} {smart_format}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_snippet_called_press_enter_is_typed_as_its_text() {
+        let raw = "Then press enter.";
+        for trigger in ["press enter", "then press enter"] {
+            let mut live = live();
+            live.options.press_enter = true;
+            live.snippets = vec![snippet(trigger, "(done)")];
+            let given = replay(&mut live, raw, false);
+            let whole = text::process(raw, "en", live.options, &live.words, &live.snippets);
+            assert_eq!(given.concat(), whole, "{trigger}");
+            assert!(whole.contains("(done)"), "{whole}");
+        }
+    }
+
+    #[test]
+    fn a_snippet_of_symbols_is_not_taken_for_typed_while_its_trigger_is_held() {
+        for body in ["[\u{21b5}]", "\u{2192}", ":)"] {
+            for raw in [
+                "Go on my arrow.",
+                "Go on. My arrow.",
+                "Go my arrow",
+                "Go on my arrow and my arrow",
+                "Please send it to the team today my arrow",
+                "We met on Thursday, no, Friday my arrow",
+            ] {
+                let all = pieces(raw);
+                for split in 0..=all.len() {
+                    let mut live = live();
+                    live.snippets = vec![snippet("my arrow", body)];
+                    let mut given = live.update(&Update { committed: all[..split].to_vec(), open: Vec::new() });
+                    given += &live.update(&Update { committed: all.clone(), open: Vec::new() });
+                    given += &live.finish(raw);
+                    let whole = text::process(raw, "en", live.options, &live.words, &live.snippets);
+                    assert_eq!(given, whole, "{split}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_dash_or_a_press_enter_that_is_only_words_still_adds_up() {
+        for raw in [
+            "Sounds good - press enter",
+            "Sounds good, - press enter.",
+            "Sounds good - and then we left.",
+            "Sounds good -",
+            "Should I press enter?",
+            "Don't press enter.",
+            "I forgot to press enter.",
+            "She works in the press. Enter.",
+            "Sounds good to you. Press enter.",
+            "Then press enter.",
+            "Thank you, press enter.",
+            "see you press enter",
+            "When you press enter.",
+        ] {
+            for commit in [true, false] {
+                for (cleanup, smart_format) in [(true, true), (true, false), (false, true), (false, false)] {
+                    let mut live = live();
+                    live.options = Options { cleanup, smart_format, press_enter: true };
+                    let given = replay(&mut live, raw, commit);
+                    let whole = text::process(raw, "en", live.options, &live.words, &live.snippets);
+                    assert_eq!(given.concat(), whole, "{raw} {commit} {cleanup} {smart_format}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_one_word_snippet_or_entry_after_a_correction_repeats_nothing() {
+        let corrections = [
+            "We met on Thursday, no, Friday",
+            "We met on Thursday. No, Friday",
+            "Come on March 3, no, March 4",
+            "The call is at 3 PM, sorry, 4 PM",
+            "It costs $5, actually $6",
+            "We need 9 chairs, make that 10 chairs",
+            "Ask John, I mean James",
+        ];
+        for correction in corrections {
+            for after in ["arrow", "arrow.", "arrow and then some more words"] {
+                let raw = format!("{correction} {after}");
+                let all = pieces(&raw);
+                // a snippet with these bodies, and last a dictionary entry
+                for body in [Some("done"), Some("Thanks,\nSam"), Some("\u{2192}"), None] {
+                    let fresh = || {
+                        let mut live = live();
+                        live.snippets = body.map(|body| snippet("arrow", body)).into_iter().collect();
+                        live.words = match body {
+                            Some(_) => Vec::new(),
+                            None => vec![word("done", Some("arrow"))],
+                        };
+                        live
+                    };
+                    let mut live = fresh();
+                    let whole = text::process(&raw, "en", live.options, &live.words, &live.snippets);
+                    for split in 0..=all.len() {
+                        live = fresh();
+                        let mut given = live.update(&Update { committed: all[..split].to_vec(), open: Vec::new() });
+                        given += &live.update(&Update { committed: all.clone(), open: Vec::new() });
+                        given += &live.finish(&raw);
+                        assert_eq!(given, whole, "{raw} at once, {split}, {body:?}");
+                    }
+                    for commit in [true, false] {
+                        let given = replay(&mut fresh(), &raw, commit);
+                        assert_eq!(given.concat(), whole, "{raw} by agreement, {commit}, {body:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_command_is_never_typed() {
+        let mut live = live();
+        live.options.press_enter = true;
+        assert_eq!(live.update(&update("Sounds good.", "Press")), "Sounds good.");
+        assert_eq!(live.update(&update("Sounds good. Press enter.", "")), "");
+        assert_eq!(live.finish("Sounds good. Press enter."), "");
+    }
+
+    #[test]
+    fn press_enter_in_the_middle_is_typed_once_more_words_follow() {
+        let mut live = live();
+        live.options.press_enter = true;
+        assert_eq!(live.update(&update("Now press enter", "")), "Now");
+        assert_eq!(live.update(&update("Now press enter to go on.", "")), " press enter to go on.");
     }
 
     #[test]

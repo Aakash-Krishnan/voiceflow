@@ -1,6 +1,7 @@
 mod audio;
 mod auto;
 mod bar;
+mod button;
 mod dictation;
 mod downloads;
 mod engine;
@@ -176,6 +177,7 @@ fn register(app: &AppHandle, s: &Settings) -> Reply<[bool; 4]> {
     // A watcher that couldn't start is not another app's doing: `startup_problem` says what to do.
     let worked = shortcuts.map(|shortcut| shortcut.is_none_or(|shortcut| keys.register(shortcut).is_ok()));
     platform::watch_for(modifiers);
+    platform::watch_button(button::code(&s.mouse_button).unwrap_or(button::OFF));
     if *recording {
         let _ = keys.register("Escape");
     }
@@ -332,6 +334,7 @@ fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Repl
     let writing = app.writing.lock().unwrap();
     let old = app.settings();
     let settings = keeping_speech(settings, &old);
+    button::code(&settings.mouse_button).ok_or("Unknown mouse button")?;
     let worked = register(&handle, &settings)?;
     let undo = |error: String| {
         let _ = register(&handle, &old);
@@ -424,6 +427,7 @@ fn pause_shortcuts(handle: AppHandle, app: State<App>, paused: bool) {
     if paused {
         let _ = handle.global_shortcut().unregister_all();
         platform::watch_for(0);
+        platform::watch_button(button::OFF);
     } else {
         let _ = register(&handle, &app.settings());
         bar::changed(&handle);
@@ -613,8 +617,14 @@ fn problem(handle: &AppHandle) -> Option<Problem> {
     let keys = handle.global_shortcut();
     let settings = app.settings();
     let watched = hold::modifiers_only(&settings.hold_shortcut).is_some();
-    if watched && !platform::watcher_ready() {
-        let long = if cfg!(target_os = "macos") {
+    // A Mac's mouse is watched along with its keyboard, and needs the same permission.
+    let mouse = cfg!(target_os = "macos") && !settings.mouse_button.is_empty();
+    if (watched || mouse) && !platform::watcher_ready() {
+        let long = if mouse && !watched {
+            "To use the mouse button for push to talk, allow VoiceFlow in System Settings > Privacy & Security > \
+             Accessibility, then quit VoiceFlow and open it again."
+                .into()
+        } else if cfg!(target_os = "macos") {
             format!(
                 "To use {} for push to talk, allow VoiceFlow in System Settings > Privacy & Security > Accessibility, \
                  then quit VoiceFlow and open it again.",
@@ -707,10 +717,17 @@ pub fn run() {
                 }
             }
             platform::watch_for(hold::modifiers_only(&settings.hold_shortcut).unwrap_or(0));
+            platform::watch_button(button::code(&settings.mouse_button).unwrap_or(button::OFF));
             let commands = app.state::<App>().commands.lock().unwrap().clone();
-            platform::start_watcher(Box::new(move |action| {
-                let _ = commands.send(action.into());
-            }));
+            let clicks = commands.clone();
+            platform::start_watcher(
+                Box::new(move |action| {
+                    let _ = commands.send(action.into());
+                }),
+                Box::new(move |action| {
+                    let _ = clicks.send(Cmd::from_button(action));
+                }),
+            );
 
             let open = MenuItemBuilder::with_id("open", "Open VoiceFlow").build(app)?;
             let toggle = MenuItemBuilder::with_id("toggle", "Start or stop dictating").build(app)?;

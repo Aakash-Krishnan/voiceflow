@@ -53,6 +53,17 @@ With modifiers alone:
   Settings > Privacy & Security > Accessibility, then quit and reopen VoiceFlow. Set System Settings > Keyboard >
   "Press 🌐 key to" to "Do Nothing", or macOS also opens the emoji picker or starts its own dictation.
 
+### A mouse button
+
+"Mouse button" in Settings makes the middle button or a side button (Back or Forward) a second push to talk, beside the
+keys. It is off by default. Hold it to talk, or double-click it for hands-free and click once to finish; a single click
+does nothing. Esc cancels.
+
+- On Windows the chosen button no longer does its usual job in other apps, such as Back in a browser. VoiceFlow watches
+  the mouse with a low-level hook only while a button is chosen, and records nothing. It doesn't see the button over
+  apps running as administrator. A side button that your mouse's own software turns into keys can't be chosen this way.
+- On a Mac (**not tested**) the button still does its usual job as well, and needs the same Accessibility permission.
+
 One dictation can be up to 20 minutes long. A cancelled dictation is not saved, and
 nothing more is inserted or copied. Starting a
 dictation stops a retry that is still running. If you still hold Ctrl, Alt, Shift or the Windows key two seconds
@@ -173,6 +184,19 @@ leaves your words as they are. A short pause before and after "new line" and "bu
 typed as you speak, words that may still change wait a moment: after "First," up to about 17 words.
 
 You can turn this off in Settings.
+
+### Press Enter
+
+Turn on "Press Enter when I say so" (off by default, English only) and end a dictation with "press enter": the words
+are left out, and Enter is pressed once the text is in, which sends a chat message. Said alone, it just presses Enter.
+Elsewhere in a dictation the words stay, and so they do in a question ("Should I press enter?"), after "don't",
+"not", "never", "should" or "can" in the same sentence, when "to", "I", "you" or "we" runs straight into them ("When
+you press enter", but "Thank you, press enter" and "see you press enter" do press it), and across two sentences ("in
+the press. Enter."). A snippet of your own called "press enter" comes first. Note that a sentence
+which happens to end with "... then press enter" presses it too.
+
+Enter is pressed only when the text went into the app: not when it was copied instead, not after a cancel, and never in
+a password box. If the text went in but Enter couldn't be pressed, the bar says so. History keeps the text without the words, and Retry never presses Enter.
 
 ## Run it
 
