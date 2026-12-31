@@ -195,11 +195,6 @@ fn mouse_down() -> bool {
     [0x01, 0x02, 0x04, 0x05, 0x06].into_iter().any(down)
 }
 
-/// Any key that is not a modifier. Left out: codes that are generic, unassigned, or stay "down" with some input methods.
-fn other_key_down() -> bool {
-    (0x08..0xFF).filter(|vk| !matches!(vk, 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5 | 0xE8 | 0xF0..=0xF6)).any(down)
-}
-
 /// False while the lock screen or a permission prompt has the keyboard.
 fn desktop_visible() -> bool {
     // SAFETY: the handle is closed again right away.
@@ -273,8 +268,7 @@ impl Watcher {
         let action = self.machine.lost(now, missing & self.missing, running());
         self.act(action);
         self.missing = missing;
-        let other = mouse_down() || (self.machine.pending() && other_key_down());
-        let reply = self.machine.tick(now, other, running());
+        let reply = self.machine.tick(now, mouse_down(), running());
         self.act(reply.action);
         self.retime();
         reply.mask
@@ -291,6 +285,8 @@ fn on_key(vk: u32, down: bool) -> bool {
         0x1B => Key::Escape,
         // Keys that stand for nothing, which other tools press for the same reason we do.
         NOTHING | 0xFF => return false,
+        // Browser, volume and media keys are in no shortcut with modifiers, and headsets press them by themselves.
+        0xA6..=0xB7 => return false,
         vk => MODIFIERS.iter().find(|m| m.1 == vk).map_or(Key::Other, |m| Key::Modifier(m.0)),
     };
     let reply = with(|w| w.key(key, down)).unwrap_or_default();
