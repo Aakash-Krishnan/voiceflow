@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { keyNames } from "./format";
 
 export const field = "rounded-lg border border-line bg-panel px-3 py-1.5";
@@ -14,7 +14,7 @@ const variants = {
   danger: "border-bad bg-panel text-bad",
 };
 
-type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & { variant?: keyof typeof variants; small?: boolean };
+type ButtonProps = ComponentProps<"button"> & { variant?: keyof typeof variants; small?: boolean };
 
 export function Button({ variant = "default", small, type = "button", ...props }: ButtonProps) {
   const size = small ? "px-2.5 py-0.5" : "px-3 py-1.5";

@@ -41,6 +41,8 @@ pub struct Settings {
     pub smart_format: bool,
     /// "Press enter" at the end of a dictation presses Enter. English only.
     pub press_enter: bool,
+    /// Offer dictionary words after a dictation is edited in History.
+    pub learn_words: bool,
     pub sounds: bool,
     pub mute_others: bool,
     pub keep_audio: bool,
@@ -66,6 +68,7 @@ impl Default for Settings {
             cleanup: true,
             smart_format: true,
             press_enter: false,
+            learn_words: true,
             sounds: true,
             mute_others: true,
             keep_audio: true,
@@ -234,6 +237,17 @@ impl Store {
             .execute("UPDATE history SET text = ?, language = ? WHERE id = ?", params![text, language, id])
     }
 
+    /// Saves the text the user corrected. Gives the entry as it was, or None if it has been deleted.
+    pub fn edit_history(&self, id: i64, text: &str) -> Sql<Option<Entry>> {
+        let old = self.entry(id)?;
+        if let Some(old) = &old
+            && self.update_history(id, text, &old.language)? == 0
+        {
+            return Ok(None);
+        }
+        Ok(old)
+    }
+
     /// The newest 50 entries containing `query`, older than the entry `before`.
     pub fn history(&self, query: &str, before: Option<i64>) -> Sql<Vec<Entry>> {
         // Matched here because SQLite's LIKE ignores case only for English letters.
@@ -384,6 +398,39 @@ mod tests {
         assert!(s.history("", None).unwrap().is_empty());
         // a new recording must never pick up an old one's id
         assert!(s.add_history("next", "en", 1.0, None).unwrap() > id);
+    }
+
+    #[test]
+    fn an_edit_changes_the_text_and_nothing_else() {
+        let s = store("edit");
+        let id = s.add_history("ask gunathan", "ru", 2.5, Some(&[0.0; 160])).unwrap();
+        let other = s.add_history("untouched", "en", 1.0, None).unwrap();
+        let before = s.entry(id).unwrap().unwrap();
+        assert_eq!(s.edit_history(id, "Ask Raghunathan").unwrap().unwrap().text, "ask gunathan");
+        let after = s.entry(id).unwrap().unwrap();
+        assert_eq!(after.text, "Ask Raghunathan");
+        assert_eq!((after.created, after.language.as_str(), after.seconds), (before.created, "ru", 2.5));
+        assert!(after.has_audio && s.audio_path(id).exists());
+        assert_eq!(s.entry(other).unwrap().unwrap().text, "untouched");
+        assert_eq!(s.history("raghu", None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn editing_a_deleted_dictation_does_not_bring_it_back() {
+        let s = store("edit-deleted");
+        let id = s.add_history("gone", "en", 1.0, None).unwrap();
+        s.delete_history(id).unwrap();
+        assert!(s.edit_history(id, "back").unwrap().is_none());
+        assert!(s.history("", None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn suggestions_are_on_for_old_settings_and_stay_off_once_turned_off() {
+        let s = store("learn-words");
+        fs::write(s.dir.join("settings.json"), r#"{"version":1,"sounds":false}"#).unwrap();
+        assert!(s.settings().learn_words);
+        s.save_settings(&Settings { learn_words: false, ..Default::default() }).unwrap();
+        assert!(!s.settings().learn_words);
     }
 
     #[test]

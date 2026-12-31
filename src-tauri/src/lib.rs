@@ -8,6 +8,7 @@ mod engine;
 mod focus;
 mod hold;
 mod keyboard;
+mod learn;
 mod live;
 mod platform;
 mod route;
@@ -536,6 +537,25 @@ fn delete_history(app: State<App>, id: i64) -> Reply {
     app.store.delete_history(id).map_err(text_of)
 }
 
+/// Saves a dictation as the user corrected it, and says which words the change suggests for the dictionary.
+#[tauri::command(async)]
+fn edit_history(app: State<App>, id: i64, text: String) -> Reply<Vec<learn::Offer>> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("A dictation can't be empty. Use Delete to remove it.".into());
+    }
+    let old = app
+        .store
+        .edit_history(id, text)
+        .map_err(|_| "Couldn't save your change. Try again.")?
+        .ok_or("This dictation has been deleted")?;
+    if !app.settings().learn_words {
+        return Ok(Vec::new());
+    }
+    // The change is saved: without the dictionary there is only nothing to suggest.
+    Ok(app.store.words().map_or(Vec::new(), |words| learn::offers(&old.text, text, &old.language, &words)))
+}
+
 #[tauri::command(async)]
 fn clear_history(app: State<App>) -> Reply {
     app.store.clear_history().map_err(text_of)
@@ -843,6 +863,7 @@ pub fn run() {
             set_spoken,
             history,
             delete_history,
+            edit_history,
             clear_history,
             statistics,
             recording,

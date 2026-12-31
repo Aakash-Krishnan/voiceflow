@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type Entry, type Settings } from "./api";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { api, type Entry, type Offer, type Settings } from "./api";
+import { drafts } from "./drafts";
 import { clock, dayLabel, modifiersOnly } from "./format";
 import { actions, Button, card, Empty, field, Keys, Page, useRun } from "./ui";
 
@@ -21,8 +22,10 @@ export function History({ settings }: { settings: Settings }) {
     const turn = ++latest.current;
     let page = await api.history(query);
     let found = page;
-    // Keep the pages the user has opened when the list changes.
-    while (page.length === PAGE && found.length < shown.current) {
+    // Keep the pages the user has opened when the list changes, and the entries being edited: a new dictation pushes
+    // the last one off its page.
+    const edited = () => Math.min(...drafts.keys());
+    while (page.length === PAGE && (found.length < shown.current || found[found.length - 1].id > edited())) {
       page = await api.history(query, found.at(-1)?.id);
       found = [...found, ...page];
     }
@@ -52,7 +55,11 @@ export function History({ settings }: { settings: Settings }) {
       setMore(found.length === PAGE);
     });
 
+  const change = (id: number, text: string) =>
+    setResult((old) => old && { ...old, entries: old.entries.map((e) => (e.id === id ? { ...e, text } : e)) });
+
   const remove = (id: number) => {
+    drafts.delete(id);
     shown.current -= 1;
     setResult((old) => old && { ...old, entries: old.entries.filter((e) => e.id !== id) });
   };
@@ -97,7 +104,7 @@ export function History({ settings }: { settings: Settings }) {
         return (
           <div key={entry.id}>
             {first && <h2 className="my-2 text-[13px] font-bold text-muted">{day}</h2>}
-            <Row entry={entry} onDeleted={() => remove(entry.id)} />
+            <Row entry={entry} onSaved={(text) => change(entry.id, text)} onDeleted={() => remove(entry.id)} />
           </div>
         );
       })}
@@ -106,7 +113,9 @@ export function History({ settings }: { settings: Settings }) {
   );
 }
 
-function Row({ entry, onDeleted }: { entry: Entry; onDeleted: () => void }) {
+type RowProps = { entry: Entry; onSaved: (text: string) => void; onDeleted: () => void };
+
+function Row({ entry, onSaved, onDeleted }: RowProps) {
   const run = useRun();
   const [busy, setBusy] = useState(false);
   const player = useRef<{ audio: HTMLAudioElement; url: string } | null>(null);
@@ -122,6 +131,50 @@ function Row({ entry, onDeleted }: { entry: Entry; onDeleted: () => void }) {
   }, []);
   useEffect(() => stop, [stop]);
 
+  /** The text being edited, or null. */
+  const [draft, setDraft] = useState(() => drafts.get(entry.id) ?? null);
+  const [saving, setSaving] = useState(false);
+  const [offers, setOffers] = useState<Offer[]>([]);
+  /** Where the keyboard goes next: set by what the user just did, so that a row that comes back doesn't take it. */
+  const focus = useRef<"text" | "edit" | null>(null);
+  const edit = (text: string | null) => {
+    if (text === null) drafts.delete(entry.id);
+    else drafts.set(entry.id, text);
+    setDraft(text);
+  };
+  const startEditing = () => {
+    focus.current = "text";
+    setOffers([]);
+    edit(entry.text);
+  };
+  const cancel = () => {
+    focus.current = "edit";
+    edit(null);
+  };
+  const empty = !draft?.trim();
+  const save = async () => {
+    if (draft === null || empty || saving) return;
+    setSaving(true);
+    await run(async () => {
+      const found = await api.editHistory(entry.id, draft);
+      onSaved(draft.trim());
+      setOffers(found);
+      cancel();
+    });
+    setSaving(false);
+  };
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return; // Esc and Enter belong to the input method
+    if (e.key === "Escape" && !saving) cancel();
+    else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void save();
+    else return;
+    e.preventDefault();
+  };
+  const answer = (offer: Offer) => {
+    focus.current = "edit"; // the buttons that had the keyboard go away
+    setOffers((old) => old.filter((o) => o !== offer));
+  };
+
   const play = () =>
     run(async () => {
       const url = URL.createObjectURL(new Blob([await api.recording(entry.id)], { type: "audio/wav" }));
@@ -135,36 +188,106 @@ function Row({ entry, onDeleted }: { entry: Entry; onDeleted: () => void }) {
 
   const retry = async () => {
     setBusy(true);
+    setOffers([]);
     await run(() => api.retry(entry.id), "Transcribed again");
     setBusy(false);
   };
 
   return (
     <article className={card}>
-      <p className="whitespace-pre-wrap wrap-anywhere">{entry.text}</p>
+      {draft === null ? (
+        <p className="whitespace-pre-wrap wrap-anywhere">{entry.text}</p>
+      ) : (
+        <textarea
+          className={`${field} field-sizing-content max-h-80 min-h-20 w-full resize-y`}
+          aria-label="Text of this dictation"
+          rows={3}
+          value={draft}
+          readOnly={saving}
+          onChange={(e) => edit(e.target.value)}
+          onKeyDown={onKeyDown}
+          ref={(box) => {
+            if (!box || focus.current !== "text") return;
+            focus.current = null;
+            box.focus();
+            box.setSelectionRange(box.value.length, box.value.length);
+          }}
+        />
+      )}
       <footer className="mt-2.5 flex items-center justify-between text-[13px]">
         <span className="text-muted">
           {new Date(entry.created).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} · {clock(entry.seconds)}
         </span>
-        <span className={actions}>
-          <Button small onClick={() => run(() => api.copy(entry.text), "Copied")}>
-            Copy
-          </Button>
-          {entry.has_audio && (
-            <Button small onClick={playing ? stop : play}>
-              {playing ? "Stop" : "Play"}
+        {draft === null ? (
+          <span className={actions}>
+            <Button small onClick={() => run(() => api.copy(entry.text), "Copied")}>
+              Copy
             </Button>
-          )}
-          {entry.has_audio && (
-            <Button small disabled={busy} onClick={retry}>
-              {busy ? "Working…" : "Retry"}
+            {entry.has_audio && (
+              <Button small onClick={playing ? stop : play}>
+                {playing ? "Stop" : "Play"}
+              </Button>
+            )}
+            {entry.has_audio && (
+              <Button small disabled={busy} onClick={retry}>
+                {busy ? "Working…" : "Retry"}
+              </Button>
+            )}
+            <Button
+              small
+              disabled={busy}
+              onClick={startEditing}
+              ref={(button) => {
+                if (!button || focus.current !== "edit") return;
+                focus.current = null;
+                button.focus();
+              }}
+            >
+              Edit
             </Button>
-          )}
-          <Button small onClick={async () => (await run(() => api.deleteHistory(entry.id))) && onDeleted()}>
-            Delete
-          </Button>
-        </span>
+            <Button small onClick={async () => (await run(() => api.deleteHistory(entry.id))) && onDeleted()}>
+              Delete
+            </Button>
+          </span>
+        ) : (
+          <span className={actions}>
+            <Button small disabled={saving} onClick={cancel}>
+              Cancel
+            </Button>
+            <Button small variant="primary" disabled={empty || saving} onClick={save}>
+              {saving ? "Saving…" : "Save"}
+            </Button>
+          </span>
+        )}
       </footer>
+      <div aria-live="polite">
+        {draft === null && offers.map((offer) => <Suggestion key={offer.heard} offer={offer} onAnswered={() => answer(offer)} />)}
+      </div>
     </article>
+  );
+}
+
+function Suggestion({ offer, onAnswered }: { offer: Offer; onAnswered: () => void }) {
+  const run = useRun();
+  const [adding, setAdding] = useState(false);
+  const add = async () => {
+    setAdding(true);
+    if (await run(() => api.saveWord({ id: 0, ...offer }), "Added to your dictionary")) onAnswered();
+    else setAdding(false);
+  };
+  return (
+    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-t border-line pt-2.5 text-[13px]">
+      <span className="min-w-0 wrap-anywhere">
+        Always write “{offer.word}” instead of “{offer.heard}”?
+      </span>
+      <span className={actions}>
+        <Button small onClick={onAnswered}>
+          No thanks
+        </Button>
+        <Button small variant="primary" disabled={adding} onClick={add}>
+          Add to dictionary
+        </Button>
+      </span>
+    </div>
   );
 }

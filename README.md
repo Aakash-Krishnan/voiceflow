@@ -168,6 +168,26 @@ latest".
   password box line breaks become spaces.
 - Cancelling keeps what was already typed. Nothing is added to History or the clipboard.
 
+## Correcting a dictation
+
+Press **Edit** on a dictation in History to fix its text, then **Save** (Ctrl+Enter, or Cmd+Enter on a Mac). **Cancel**
+or Esc leaves it as it was. The recording stays, and **Retry** replaces the text as usual.
+
+When a change looks like a word that was heard wrong, such as a name, VoiceFlow asks below the dictation: "Always write
+“Raghunathan” instead of “Gunathan”?" Nothing is added to the dictionary unless you choose **Add to dictionary**. Since
+a dictionary word applies to every later dictation, it asks only when fairly sure: not for ordinary words ("there" and
+"their"), punctuation, numbers or rewrites, and at most three times for one edit. It can still be wrong, so read before
+you add; a word can be removed in the Dictionary tab. The list of ordinary words is English, so in other languages it
+asks less often, and not at all for languages written without spaces, such as Chinese, Japanese and Thai.
+
+Languages whose script has no capital letters, such as Hindi and Tamil, get no suggestions. Nor does a word of three
+letters or fewer, a phrase of ordinary words only ("read me"), or a change of capitals without one inside the word
+("settings" to "Settings"). You can add any of these words by hand in the Dictionary tab.
+
+**Other apps are never read.** VoiceFlow only compares the text before and after an edit you make in History. It does
+not see corrections you make where the text was typed. Turn the questions off with "Suggest words from my corrections"
+in Settings.
+
 ## Scratchpad
 
 The Scratchpad tab holds plain-text notes, for when you don't want to write into another app. Click in a note and type,
