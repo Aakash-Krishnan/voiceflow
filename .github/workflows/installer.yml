@@ -49,35 +49,27 @@ jobs:
           foreach ($file in 'voiceflow.exe', 'LICENSE.txt', 'NOTICE.txt', 'resources/en-ru-uk.tzf.gz', 'resources/silero_vad.onnx.gz', 'resources/tinylid.bin.gz') {
             if (-not (Test-Path (Join-Path $folder $file))) { throw "$file was not installed" }
           }
-          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
           $app = Start-Process (Join-Path $folder 'voiceflow.exe') -PassThru
-          $pages = @()
-          for ($i = 0; $i -lt 60 -and $pages.Count -lt 2; $i++) {
+          # Looks at the window as a screen reader does: the button is there only once the page has loaded and has heard
+          # from the app. (The browser's debugging port is no use here: it stays closed when run as administrator.)
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+          $ui = [System.Windows.Automation.AutomationElement]
+          $ours = [System.Windows.Automation.PropertyCondition]::new($ui::ProcessIdProperty, $app.Id)
+          $button = [System.Windows.Automation.PropertyCondition]::new($ui::NameProperty, 'Dictate')
+          $ready = $false
+          for ($i = 0; $i -lt 60 -and -not $ready; $i++) {
             Start-Sleep 1
             if ($app.HasExited) { throw "VoiceFlow closed by itself, exit code $($app.ExitCode)" }
-            try { $pages = @((Invoke-RestMethod http://127.0.0.1:9333/json) | Where-Object type -eq 'page') } catch {}
+            foreach ($window in $ui::RootElement.FindAll('Children', $ours)) {
+              if ($window.FindFirst('Descendants', $button)) { $ready = $true }
+            }
           }
-          if ($pages.Count -lt 2) {
-            # What a person would look at: is WebView2 there, did it start, and what is on the screen?
-            $key = 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
-            "WebView2 for all users: $((Get-ItemProperty "HKLM:\$($key[0])" -ErrorAction Ignore).pv)"
-            "WebView2 for this user: $((Get-ItemProperty "HKCU:\$($key[1])" -ErrorAction Ignore).pv)"
-            $app.Refresh()
-            "Window: '$($app.MainWindowTitle)', responding: $($app.Responding)"
-            Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" | Select-Object ProcessId, CommandLine | Format-List | Out-String -Width 400
-            Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-10) } -ErrorAction Ignore | Where-Object Message -Match 'voiceflow|webview' | Format-List TimeCreated, Message
-            "Elevated: $([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators'))"
-            try { "Debugging port: $((Invoke-WebRequest http://127.0.0.1:9333/json).Content)" } catch { "Debugging port: $($_.Exception.Message)" }
-            Add-Type 'using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices; public class Win { delegate bool E(IntPtr h, IntPtr l); [DllImport("user32.dll")] static extern bool EnumWindows(E e, IntPtr l); [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h); [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n); public static List<string> Of(uint id) { var r = new List<string>(); EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == id) { var s = new StringBuilder(200); GetWindowText(h, s, 200); r.Add("  window: " + s + ", visible: " + IsWindowVisible(h)); } return true; }, IntPtr.Zero); return r; } }'
-            [Win]::Of($app.Id)
-            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-            $screen = [System.Windows.Forms.SystemInformation]::VirtualScreen
-            $picture = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
-            [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
-            $picture.Save("$PWD/screen.png")
-            throw 'The windows did not open'
-          }
-          "Open: $($pages.title -join ', ')"
+          $screen = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $picture = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
+          [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
+          $picture.Save("$PWD/screen.png")
+          if (-not $ready) { throw 'The window did not show its first screen; see the picture' }
+          "Ready after $i seconds"
           Stop-Process $app -Force
           Start-Sleep 2
           Start-Process (Join-Path $folder 'uninstall.exe') -ArgumentList '/S' -Wait
@@ -85,7 +77,7 @@ jobs:
           if (Test-Path (Join-Path $folder 'voiceflow.exe')) { throw 'VoiceFlow was not uninstalled' }
           'Installed, started and uninstalled.'
       - uses: actions/upload-artifact@v7
-        if: failure()
+        if: always()
         with:
           name: screen
           path: screen.png
