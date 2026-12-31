@@ -2,7 +2,7 @@
 use crate::{
     hold,
     spot::Place,
-    text::{Snippet, Word},
+    text::{Options, Snippet, Word},
 };
 use rusqlite::{Connection, OptionalExtension, Result as Sql, params};
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,8 @@ pub struct Settings {
     pub paste_shortcut: String,
     pub copy_shortcut: String,
     pub cleanup: bool,
+    /// Spoken lists, line breaks and corrections become written text.
+    pub smart_format: bool,
     pub sounds: bool,
     pub mute_others: bool,
     pub keep_audio: bool,
@@ -56,6 +58,7 @@ impl Default for Settings {
             paste_shortcut: "Ctrl+Alt+Shift+V".into(),
             copy_shortcut: "Ctrl+Alt+Shift+C".into(),
             cleanup: true,
+            smart_format: true,
             sounds: true,
             mute_others: true,
             keep_audio: true,
@@ -72,6 +75,10 @@ impl Settings {
         if !self.languages.iter().any(|l| l == language) {
             self.languages.push(language.into());
         }
+    }
+
+    pub fn text_options(&self) -> Options {
+        Options { cleanup: self.cleanup, smart_format: self.smart_format }
     }
 
     /// Push to talk, hands-free, paste last and copy last.
@@ -364,6 +371,16 @@ mod tests {
         fs::write(s.dir.join("settings.json"), r#"{"language":"ru","cleanup":false}"#).unwrap();
         let settings = s.settings();
         assert!(settings.live_typing && settings.language == "ru" && !settings.cleanup);
+    }
+
+    #[test]
+    fn smart_formatting_is_on_for_old_settings_and_stays_off_once_turned_off() {
+        let s = store("smart-format");
+        assert!(s.settings().smart_format);
+        fs::write(s.dir.join("settings.json"), r#"{"version":1,"cleanup":false}"#).unwrap();
+        assert!(s.settings().smart_format);
+        s.save_settings(&Settings { smart_format: false, ..Default::default() }).unwrap();
+        assert!(!s.settings().smart_format);
     }
 
     #[test]

@@ -10,6 +10,7 @@ mod keyboard;
 mod live;
 mod platform;
 mod route;
+mod smart;
 mod spot;
 mod store;
 mod text;

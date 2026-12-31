@@ -330,7 +330,7 @@ fn dictate(
     // With auto-detect, the language is a guess until the recognizer has heard enough.
     let speech = state.speech();
     let mut language = speech.likely().to_string();
-    let mut live = Live::new(&language, settings.cleanup, words.clone(), snippets.clone());
+    let mut live = Live::new(&language, settings.text_options(), words.clone(), snippets.clone());
     let mut outbox = Outbox::default();
     let mut shown = Preview::default();
     let mut listening = state.recognizer.listen(speech, words.clone());
@@ -444,7 +444,7 @@ fn dictate(
         }
     };
     learn(&state, &listening, settings.auto_language, &mut live, &mut language, told);
-    let text = text::process(&raw, &language, settings.cleanup, &words, &snippets);
+    let text = text::process(&raw, &language, settings.text_options(), &words, &snippets);
     // The next recording is likely to be in the same language.
     if settings.auto_language && !text.is_empty() {
         *state.last.lock().unwrap() = Some(language.clone());
@@ -519,7 +519,7 @@ pub fn retry(app: &AppHandle, id: i64) -> Result<(), String> {
     };
     let language = listening.chosen().map_or(speech.likely(), |c| &c.language);
     let snippets = state.store.snippets().unwrap_or_default();
-    let text = text::process(&raw, language, settings.cleanup, &words, &snippets);
+    let text = text::process(&raw, language, settings.text_options(), &words, &snippets);
     if text.is_empty() {
         return Err("Didn't catch any words".into());
     }

@@ -35,6 +35,17 @@ test("typing while speaking can be turned off", async ({ page }) => {
   await lastCall(page, "save_settings").toMatchObject({ settings: { live_typing: false } });
 });
 
+test("smart formatting is on, and can be turned off", async ({ page }) => {
+  await open(page);
+  await tab(page, "Settings");
+  const toggle = page.getByRole("switch", { name: "Smart formatting" });
+  await expect(toggle).toBeChecked();
+  await expect(page.getByText("Say “bullet point”, “new line” or “no, I meant Friday” and it is written that way. English only.")).toBeVisible();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await lastCall(page, "save_settings").toMatchObject({ settings: { smart_format: false, cleanup: true } });
+});
+
 test("a new shortcut is recorded while the old ones are paused", async ({ page }) => {
   await open(page);
   await tab(page, "Settings");

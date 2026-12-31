@@ -12,6 +12,7 @@ export type Settings = {
   paste_shortcut: string;
   copy_shortcut: string;
   cleanup: boolean;
+  smart_format: boolean;
   sounds: boolean;
   mute_others: boolean;
   keep_audio: boolean;

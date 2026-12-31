@@ -157,6 +157,23 @@ latest".
   password box line breaks become spaces.
 - Cancelling keeps what was already typed. Nothing is added to History or the clipboard.
 
+## Smart formatting
+
+In English, VoiceFlow writes some things the way you mean them:
+
+| You say | You get |
+| --- | --- |
+| "Let's meet on Thursday, no, I meant Friday" | Let's meet on Friday |
+| "Things to buy. Bullet point milk. Bullet point eggs." | A bulleted list |
+| "First, open the app. Second, click Settings." | A numbered list |
+| "Hi Sam. New line. Thanks for the update." | A line break ("new paragraph" leaves an empty line) |
+
+Corrections work for days, dates, times, numbers in figures, and names after "I mean". When VoiceFlow isn't sure, it
+leaves your words as they are. A short pause before and after "new line" and "bullet point" helps it. While text is
+typed as you speak, words that may still change wait a moment: after "First," up to about 17 words.
+
+You can turn this off in Settings.
+
 ## Run it
 
 You need Node.js 24, Rust (1.101 or newer) with `rustfmt` and `clippy`, and Tauri's

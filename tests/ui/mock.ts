@@ -52,6 +52,7 @@ const settings: Settings = {
   paste_shortcut: "Ctrl+Alt+Shift+V",
   copy_shortcut: "Ctrl+Alt+Shift+C",
   cleanup: true,
+  smart_format: true,
   sounds: true,
   mute_others: true,
   keep_audio: true,
