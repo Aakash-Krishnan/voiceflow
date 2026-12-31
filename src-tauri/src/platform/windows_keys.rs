@@ -4,8 +4,11 @@
 //! recorded, kept or logged. The decisions are made in `hold.rs`.
 //!
 //! All state lives on the hook's thread, so there are no locks, and the callback returns in microseconds.
-use super::{Sink, chosen, running};
-use crate::hold::{self, Key, Machine, Reply};
+use super::{Sink, button, chosen, running};
+use crate::{
+    button as click,
+    hold::{self, Key, Machine, Reply},
+};
 use std::{
     cell::RefCell,
     sync::{
@@ -191,12 +194,16 @@ fn down(vk: u16) -> bool {
     unsafe { GetAsyncKeyState(vk.into()) < 0 }
 }
 
+/// A button that means another shortcut: any but the one chosen for push to talk.
 fn mouse_down() -> bool {
-    [0x01, 0x02, 0x04, 0x05, 0x06].into_iter().any(down)
+    let ours = button();
+    let buttons =
+        [(0x01, click::OFF), (0x02, click::OFF), (0x04, click::MIDDLE), (0x05, click::BACK), (0x06, click::FORWARD)];
+    buttons.into_iter().any(|(vk, which)| (which == click::OFF || which != ours) && down(vk))
 }
 
 /// False while the lock screen or a permission prompt has the keyboard.
-fn desktop_visible() -> bool {
+pub(super) fn desktop_visible() -> bool {
     // SAFETY: the handle is closed again right away.
     unsafe {
         match OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) {

@@ -33,9 +33,13 @@ pub struct Settings {
     pub toggle_shortcut: String,
     pub paste_shortcut: String,
     pub copy_shortcut: String,
+    /// Push to talk with the mouse too: "middle", "back" or "forward". Empty: off.
+    pub mouse_button: String,
     pub cleanup: bool,
     /// Spoken lists, line breaks and corrections become written text.
     pub smart_format: bool,
+    /// "Press enter" at the end of a dictation presses Enter. English only.
+    pub press_enter: bool,
     pub sounds: bool,
     pub mute_others: bool,
     pub keep_audio: bool,
@@ -57,8 +61,10 @@ impl Default for Settings {
             toggle_shortcut: "Ctrl+Alt+Shift+Space".into(),
             paste_shortcut: "Ctrl+Alt+Shift+V".into(),
             copy_shortcut: "Ctrl+Alt+Shift+C".into(),
+            mouse_button: String::new(),
             cleanup: true,
             smart_format: true,
+            press_enter: false,
             sounds: true,
             mute_others: true,
             keep_audio: true,
@@ -78,7 +84,7 @@ impl Settings {
     }
 
     pub fn text_options(&self) -> Options {
-        Options { cleanup: self.cleanup, smart_format: self.smart_format }
+        Options { cleanup: self.cleanup, smart_format: self.smart_format, press_enter: self.press_enter }
     }
 
     /// Push to talk, hands-free, paste last and copy last.
@@ -381,6 +387,17 @@ mod tests {
         assert!(s.settings().smart_format);
         s.save_settings(&Settings { smart_format: false, ..Default::default() }).unwrap();
         assert!(!s.settings().smart_format);
+    }
+
+    #[test]
+    fn the_mouse_button_and_press_enter_are_off_for_old_settings_and_are_kept() {
+        let s = store("mouse-enter");
+        fs::write(s.dir.join("settings.json"), r#"{"version":1,"sounds":false}"#).unwrap();
+        let old = s.settings();
+        assert!(old.mouse_button.is_empty() && !old.press_enter && !old.sounds);
+        let chosen = Settings { mouse_button: "back".into(), press_enter: true, ..Default::default() };
+        s.save_settings(&chosen).unwrap();
+        assert_eq!(s.settings(), chosen);
     }
 
     #[test]

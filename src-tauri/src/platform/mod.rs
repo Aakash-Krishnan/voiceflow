@@ -26,12 +26,17 @@ mod native;
 #[cfg_attr(not(any(windows, target_os = "macos")), path = "other_keys.rs")]
 mod keys;
 
+/// The watcher for a push-to-talk mouse button. On a Mac the keyboard's watcher sees the mouse too.
+#[cfg(windows)]
+#[path = "windows_mouse.rs"]
+mod mouse;
+
 /// Finds out whether what has the keyboard takes text.
 #[cfg_attr(windows, path = "windows_focus.rs")]
 #[cfg_attr(not(windows), path = "other_focus.rs")]
 mod probe;
 
-pub use keys::{ready as watcher_ready, release_for_typing, start as start_watcher};
+pub use keys::{ready as watcher_ready, release_for_typing};
 #[cfg(windows)]
 pub use native::set_bounds;
 pub use native::{Mute, button_down, front_window, full_screen, give_keyboard, window_exists};
@@ -44,11 +49,31 @@ pub type Sink = Box<dyn Fn(Action) + Send>;
 const MARK: usize = 0x5646_4C57;
 
 static CHOSEN: AtomicU8 = AtomicU8::new(0);
+static BUTTON: AtomicU8 = AtomicU8::new(0);
 static RUNNING: AtomicU8 = AtomicU8::new(0);
 
 /// The modifiers the watcher is to look for, as in `hold.rs`; 0 for none.
 pub fn watch_for(modifiers: u8) {
     CHOSEN.store(modifiers, Ordering::Release);
+}
+
+/// The mouse button to watch for, as in `button.rs`; 0 for none.
+pub fn watch_button(button: u8) {
+    BUTTON.store(button, Ordering::Release);
+    #[cfg(windows)]
+    mouse::changed();
+}
+
+/// Starts watching the keyboard and the mouse, whose push to talk each have somewhere to go. False if the keyboard
+/// can't be watched.
+pub fn start_watcher(keyboard: Sink, button: Sink) -> bool {
+    #[cfg(windows)]
+    {
+        mouse::start(button);
+        keys::start(keyboard)
+    }
+    #[cfg(not(windows))]
+    keys::start(keyboard, button)
 }
 
 /// Tells the watcher what is going on.
@@ -59,6 +84,11 @@ pub fn set_running(running: Running) {
 #[cfg(any(windows, target_os = "macos"))]
 fn chosen() -> u8 {
     CHOSEN.load(Ordering::Acquire)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn button() -> u8 {
+    BUTTON.load(Ordering::Acquire)
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -176,6 +206,19 @@ fn ask() {
         }
         // Woken early when a dictation starts.
         std::thread::park_timeout(ASK_EVERY);
+    }
+}
+
+/// Presses Enter in `target`, once the text has gone in. Not if it is no longer in front or a modifier is held, which
+/// would make another shortcut of it. [`Paste::Pasted`] if it was pressed.
+pub fn press_enter(target: Option<usize>, cancelled: &mut dyn FnMut() -> bool) -> Paste {
+    // A moment for the app to take in what was typed.
+    std::thread::sleep(Duration::from_millis(50));
+    let click = || keyboard().is_some_and(|mut keys| keys.key(Key::Return, Direction::Click).is_ok());
+    match wait_to_paste(modifiers_down, cancelled, Duration::from_secs(2)) {
+        Wait::Cancelled => Paste::Cancelled,
+        Wait::Go if may_insert(target) && click() => Paste::Pasted,
+        _ => Paste::NotSet,
     }
 }
 

@@ -827,7 +827,7 @@ pub(crate) mod tests {
 
     #[test]
     fn spoken_formatting_becomes_text() {
-        let options = Options { cleanup: true, smart_format: true };
+        let options = Options { cleanup: true, smart_format: true, press_enter: false };
         for (said, written) in CHANGED {
             assert_eq!(process(said, "en", options, &[], &[]), written, "{said}");
         }

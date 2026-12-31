@@ -38,6 +38,8 @@ export function SettingsPage({ settings, onChange, models }: Props) {
       <Toggle label="Clean up my words" note="Removes hesitations such as “um” and “uh” in English." value={settings.cleanup} onChange={(cleanup) => onChange({ cleanup })} />
       <Toggle label="Smart formatting" note="Say “bullet point”, “new line” or “no, I meant Friday” and it is written that way. English only." value={settings.smart_format} onChange={(smart_format) => onChange({ smart_format })} />
 
+      <Toggle label="Press Enter when I say so" note="End with “press enter” and Enter is pressed after the text, which sends a chat message. English only." value={settings.press_enter} onChange={(press_enter) => onChange({ press_enter })} />
+
       <h2 className={heading}>Shortcuts</h2>
       <Shortcut
         label="Push to talk"
@@ -46,6 +48,18 @@ export function SettingsPage({ settings, onChange, models }: Props) {
         value={hold}
         onChange={(hold_shortcut) => onChange({ hold_shortcut })}
       />
+      <label className={row}>
+        <span>
+          Mouse button
+          <small className={note}>Hold it to talk, or double-click it for hands-free and click once to finish. {isMac ? "It still does its usual job as well." : "The button then no longer does its usual job."}</small>
+        </span>
+        <select className={`${field} max-w-80`} value={settings.mouse_button} onChange={(e) => onChange({ mouse_button: e.target.value as Settings["mouse_button"] })}>
+          <option value="">Off</option>
+          <option value="middle">Middle button</option>
+          <option value="back">Back button</option>
+          <option value="forward">Forward button</option>
+        </select>
+      </label>
       <Shortcut label="Hands-free" hint="Press to start, press again to finish." value={settings.toggle_shortcut} onChange={(toggle_shortcut) => onChange({ toggle_shortcut })} />
       <Shortcut label="Paste last dictation" value={settings.paste_shortcut} onChange={(paste_shortcut) => onChange({ paste_shortcut })} />
       <Shortcut label="Copy last dictation" value={settings.copy_shortcut} onChange={(copy_shortcut) => onChange({ copy_shortcut })} />

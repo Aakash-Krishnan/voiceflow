@@ -1,10 +1,13 @@
-//! Watches for a push-to-talk choice made of modifiers only, such as Fn. NOT TESTED on a Mac.
+//! Watches for a push-to-talk choice made of modifiers only, such as Fn, or of a mouse button. NOT TESTED on a Mac.
 //!
 //! The monitors see keys pressed in any app, once the user allows VoiceFlow under Accessibility. They look only at
 //! whether it is a modifier, Escape or something else. No key is recorded, kept or logged. They can't keep a key from
-//! the other apps. The decisions are made in `hold.rs`, on a thread of its own.
-use super::{Sink, chosen, running};
-use crate::hold::{self, Key, Machine};
+//! the other apps, nor a mouse button. The decisions are made in `hold.rs` and `button.rs`, on a thread of their own.
+use super::{Sink, button, chosen, running};
+use crate::{
+    button as click,
+    hold::{self, Key, Machine},
+};
 use block2::RcBlock;
 use objc2_app_kit::{NSEvent, NSEventMask, NSEventType};
 use std::{
@@ -20,6 +23,7 @@ use std::{
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGEventSourceFlagsState(state: i32) -> u64;
+    fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -43,10 +47,21 @@ const ESCAPE_KEY_CODE: u16 = 53;
 const CAPS_LOCK_KEY_CODE: u16 = 57;
 
 enum Input {
-    Flags { keys: u16, code: u16 },
+    Flags {
+        keys: u16,
+        code: u16,
+    },
     Key(Key),
+    /// A mouse button other than the two main ones, by its number.
+    Button {
+        number: isize,
+        down: bool,
+    },
     Typing,
 }
+
+/// Mouse button numbers, and what `button.rs` calls them.
+const BUTTONS: [(isize, u8); 3] = [(2, click::MIDDLE), (3, click::BACK), (4, click::FORWARD)];
 
 static INPUT: OnceLock<Sender<Input>> = OnceLock::new();
 /// When VoiceFlow last typed or pasted, in milliseconds: the monitors see that too.
@@ -79,6 +94,8 @@ fn see(to: &Sender<Input>, event: &NSEvent) {
             return;
         }
         Input::Key(if code == ESCAPE_KEY_CODE { Key::Escape } else { Key::Other })
+    } else if kind == NSEventType::OtherMouseDown || kind == NSEventType::OtherMouseUp {
+        Input::Button { number: event.buttonNumber(), down: kind == NSEventType::OtherMouseDown }
     } else {
         Input::Key(Key::Other) // a mouse button
     };
@@ -86,15 +103,16 @@ fn see(to: &Sender<Input>, event: &NSEvent) {
 }
 
 /// Has to be called on the main thread. False without the Accessibility permission.
-pub fn start(sink: Sink) -> bool {
+pub fn start(sink: Sink, button: Sink) -> bool {
     let (tx, rx) = mpsc::channel();
     let _ = INPUT.set(tx.clone());
-    std::thread::spawn(move || watch(rx, sink));
+    std::thread::spawn(move || watch(rx, sink, button));
     let mask = NSEventMask::FlagsChanged
         | NSEventMask::KeyDown
         | NSEventMask::LeftMouseDown
         | NSEventMask::RightMouseDown
-        | NSEventMask::OtherMouseDown;
+        | NSEventMask::OtherMouseDown
+        | NSEventMask::OtherMouseUp;
     // Events for other apps.
     let elsewhere = tx.clone();
     let block = RcBlock::new(move |event: NonNull<NSEvent>| {
@@ -127,12 +145,15 @@ pub fn release_for_typing() {
     }
 }
 
-fn watch(input: Receiver<Input>, sink: Sink) {
+fn watch(input: Receiver<Input>, sink: Sink, button_sink: Sink) {
     let began = Instant::now();
     let mut machine = Machine::default();
     let mut keys = 0;
+    let mut clicks = click::Machine::default();
+    // The button was up at the last tick, though no release arrived.
+    let mut missing = false;
     loop {
-        let got = if machine.active() {
+        let got = if machine.active() || clicks.waiting() {
             input.recv_timeout(Duration::from_millis(15))
         } else {
             input.recv().map_err(|_| RecvTimeoutError::Disconnected)
@@ -143,7 +164,13 @@ fn watch(input: Receiver<Input>, sink: Sink) {
                 sink(action);
             }
         };
+        let act_button = |action: Option<hold::Action>| {
+            if let Some(action) = action {
+                button_sink(action);
+            }
+        };
         act(machine.choose(chosen()));
+        act_button(clicks.choose(button()));
         match got {
             Ok(Input::Flags { keys: mut new, code }) => {
                 // Arrow and function keys carry the Fn flag too: only the Fn key itself may press it.
@@ -162,6 +189,17 @@ fn watch(input: Receiver<Input>, sink: Sink) {
                 // Releases of these are not watched.
                 machine.key(now, key, false, running());
             }
+            Ok(Input::Button { number, down }) => {
+                let pressed = BUTTONS.iter().find(|b| b.0 == number).map_or(click::OFF, |b| b.1);
+                let reply =
+                    if down { clicks.press(now, pressed, running()) } else { clicks.release(now, pressed, running()) };
+                act_button(reply.action);
+                // Any other button with the modifiers means another shortcut.
+                if down && !reply.swallow {
+                    act(machine.key(now, Key::Other, true, running()).action);
+                    machine.key(now, Key::Other, false, running());
+                }
+            }
             Ok(Input::Typing) => {
                 machine.typing();
             }
@@ -175,6 +213,18 @@ fn watch(input: Receiver<Input>, sink: Sink) {
             keys &= !lost;
             act(machine.lost(now, lost, running()));
             act(machine.tick(now, false, running()).action);
+        }
+        if clicks.waiting() {
+            let number = BUTTONS.iter().find(|b| b.1 == clicks.chosen()).map_or(0, |b| b.0);
+            // SAFETY: 0 is the combined session state; no other preconditions.
+            let up = !unsafe { CGEventSourceButtonState(0, number as u32) };
+            // Two ticks in a row: the release may still be on its way.
+            if up && missing {
+                act_button(clicks.lost());
+            } else {
+                act_button(clicks.tick(now, running()));
+            }
+            missing = up;
         }
     }
 }
