@@ -111,28 +111,65 @@ pub fn set_bounds(window: &tauri::WebviewWindow, at: tauri::PhysicalPosition<i32
 /// The bar's window, once there is one. 0 where windows aren't told apart.
 static BAR: AtomicUsize = AtomicUsize::new(0);
 
+/// Called on the thread that made the window.
 #[cfg(windows)]
 pub fn set_bar(window: usize) {
     BAR.store(window, Ordering::Release);
+    native::give_back_after_clicks(window);
 }
 
 pub fn bar() -> usize {
     BAR.load(Ordering::Acquire)
 }
 
+/// The bar is meant to have the keyboard, from when it asks for it until it is done.
+static BORROWING: AtomicBool = AtomicBool::new(false);
+
 /// Lets the bar be typed in. False if the system refused.
 pub fn take_keyboard() -> bool {
+    BORROWING.store(true, Ordering::Release);
     native::take_keyboard(bar())
+}
+
+/// The bar no longer needs the keyboard.
+pub fn done_with_keyboard() {
+    BORROWING.store(false, Ordering::Release);
 }
 
 pub fn has_keyboard() -> bool {
     native::has_keyboard(bar())
 }
 
-/// The window in front that text could go to: any but our own, and never the bar.
+/// Our main window. 0 where windows aren't told apart.
+static MAIN: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(windows)]
+pub fn set_main(window: usize) {
+    MAIN.store(window, Ordering::Release);
+}
+
+/// The scratchpad's text area has the focus in our page. The one time our own window takes text.
+static WRITING: AtomicBool = AtomicBool::new(false);
+
+pub fn set_writing(writing: bool) {
+    WRITING.store(writing, Ordering::Release);
+}
+
+/// The window in front that text could go to: any but our own, and never the bar. Our main window counts while the
+/// scratchpad is being written in.
 pub fn foreground() -> Option<usize> {
     let (window, own) = front_window()?;
-    (window != bar() && own == own_window_is_the_target()).then_some(window)
+    (window != bar() && is_target(window, own)).then_some(window)
+}
+
+fn is_target(window: usize, own: bool) -> bool {
+    let (main, writing) = (MAIN.load(Ordering::Acquire), WRITING.load(Ordering::Acquire));
+    takes_text(window, own, main, writing, own_window_is_the_target())
+}
+
+/// `only_own`: a test, in which our own window is the one and only target.
+fn takes_text(window: usize, own: bool, main: usize, writing: bool, only_own: bool) -> bool {
+    if only_own { own } else { !own || (writing && (main == 0 || window == main)) }
 }
 
 /// Debug builds only: with `VOICEFLOW_TEST_TARGET=self` our own window is the one and only target, so that a test can't
@@ -200,7 +237,8 @@ fn ask() {
             continue;
         }
         if let Some(window) = in_front() {
-            let text = probe.read(window, own_window_is_the_target());
+            // Only a window of ours is asked about differently: the probe says "no text box" unless it may be typed in.
+            let text = probe.read(window, is_target(window, true));
             let seq = ANSWERS.fetch_add(1, Ordering::Relaxed);
             *ANSWER.lock().unwrap() = Some((window, text, seq, Instant::now()));
         }
@@ -448,6 +486,20 @@ mod tests {
         assert!(matches!(choose(None, None, some("<img>"), picture), Some(Saved::Image(_))));
         assert!(matches!(choose(None, None, some("<hr>"), || None), Some(Saved::Rich { text: None, .. })));
         assert!(choose(None, None, None, || None).is_none());
+    }
+
+    #[test]
+    fn our_window_takes_text_only_while_the_scratchpad_is_written_in() {
+        const MAIN: usize = 7;
+        let target = |window, own, writing| takes_text(window, own, MAIN, writing, false);
+        assert!(!target(MAIN, true, false)); // the search box, settings
+        assert!(target(MAIN, true, true));
+        assert!(!target(8, true, true)); // another window of ours, such as the tray menu's
+        assert!(target(8, false, false) && target(8, false, true)); // other apps, as ever
+        // where windows aren't told apart, as on a Mac
+        assert!(takes_text(7, true, 0, true, false));
+        // a test: our own window and no other
+        assert!(takes_text(MAIN, true, MAIN, false, true) && !takes_text(8, false, MAIN, false, true));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import { describe, expect, it, test } from "vitest";
 import catalog from "../src-tauri/catalog.json";
-import { clock, dayLabel, keyNames, languageName, languageOptions, modifierName, modifiersOnly, modifierShortcut, shortCode, shortcutFrom, autoName, detectable } from "./format";
+import { autoName, clock, dayLabel, detectable, keyNames, languageName, languageOptions, modifierName, modifierShortcut, modifiersOnly, noteTitle, shortCode, shortDate, shortcutFrom } from "./format";
 
 const press = (code: string, mods = {}) => ({ code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods });
 
@@ -76,4 +76,13 @@ test("auto-detect chooses among the languages spoken that are here, and needs tw
   expect(detectable(["en", "hi", "ar-EG", "ar"], options)).toEqual(["en", "ar-EG"]);
   expect(autoName(["en", "ar-EG"])).toBe("Auto-detect (English, Arabic (Egypt))");
   expect(autoName(detectable(["en"], options))).toBe("Auto-detect (add another language first)");
+});
+
+test("a note is titled by its first line, and dated briefly", () => {
+  expect(noteTitle("\n  Shopping  \nmilk")).toBe("Shopping");
+  expect(noteTitle(" \n ")).toBe("New note");
+  const now = new Date(2026, 5, 10, 12).getTime();
+  expect(shortDate(now - 3_600_000, now)).toBe("Today");
+  expect(shortDate(new Date(2026, 0, 2).getTime(), now)).not.toContain("2026");
+  expect(shortDate(new Date(2025, 0, 2).getTime(), now)).toContain("2025");
 });

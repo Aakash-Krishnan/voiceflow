@@ -5,11 +5,12 @@ import { api, type Settings } from "./api";
 import { useModels } from "./downloads";
 import { History } from "./History";
 import { Dictionary, Snippets } from "./Lists";
+import { Scratchpad } from "./Scratchpad";
 import { SettingsPage } from "./SettingsPage";
 import { Notices, useRun } from "./ui";
 import "./style.css";
 
-const TABS = ["History", "Dictionary", "Snippets", "Settings"] as const;
+const TABS = ["History", "Scratchpad", "Dictionary", "Snippets", "Settings"] as const;
 
 function App() {
   const run = useRun();
@@ -83,6 +84,7 @@ function App() {
           </div>
         )}
         {tab === "History" && <History settings={settings} />}
+        {tab === "Scratchpad" && <Scratchpad />}
         {tab === "Dictionary" && <Dictionary />}
         {tab === "Snippets" && <Snippets />}
         {tab === "Settings" && <SettingsPage settings={settings} onChange={save} models={models} />}

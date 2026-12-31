@@ -26,12 +26,13 @@ use std::{
     sync::{Mutex, atomic::AtomicBool, mpsc},
     time::{Duration, Instant},
 };
-use store::{Entry, Settings, Store};
+use store::{Entry, Note, Settings, Store};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalSize, State, WebviewWindowBuilder, WindowEvent,
     ipc::Response,
     menu::{MenuBuilder, MenuItemBuilder},
     tray::TrayIconBuilder,
+    webview::PageLoadEvent,
 };
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
@@ -595,6 +596,35 @@ fn delete_snippet(app: State<App>, id: i64) -> Reply {
     app.store.delete_snippet(id).map_err(text_of)
 }
 
+#[tauri::command(async)]
+fn notes(app: State<App>) -> Reply<Vec<Note>> {
+    app.store.notes().map_err(|_| "Couldn't read your notes. Open this screen again to retry.".into())
+}
+
+/// An id of 0 adds a new one, which must have some text.
+#[tauri::command(async)]
+fn save_note(app: State<App>, id: i64, text: String) -> Reply<Note> {
+    if id == 0 && text.trim().is_empty() {
+        return Err("There is nothing to save yet".into());
+    }
+    let saved = app.store.save_note(id, &text).map_err(|_| "Couldn't save your note. Copy it to keep it safe.")?;
+    saved.ok_or("This note has been deleted. Copy the text into a new note.".into())
+}
+
+#[tauri::command(async)]
+fn delete_note(app: State<App>, id: i64) -> Reply {
+    app.store.delete_note(id).map_err(|_| "Couldn't delete the note. Try again.".into())
+}
+
+/// The scratchpad's text area gained or lost the focus: dictated text may go into our window only while it has it.
+/// Not async: these run on the main thread, in the order the page sent them.
+#[tauri::command]
+fn scratchpad_focus(window: tauri::WebviewWindow, focused: bool) {
+    if window.label() == "main" {
+        platform::set_writing(focused);
+    }
+}
+
 #[tauri::command]
 fn dictate(app: State<App>, action: &str) {
     app.send(match action {
@@ -666,6 +696,9 @@ pub fn run() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)));
     }
     builder
+        // We read no device events. Left on, tao registers for raw keyboard and mouse input, and Windows then doesn't
+        // call our low-level hooks while our own window is in front: no push to talk in the scratchpad.
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         .plugin(tauri_plugin_autostart::Builder::new().arg("--hidden").build())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -758,8 +791,10 @@ pub fn run() {
                 }
                 let built = builder.build()?;
                 #[cfg(windows)]
-                if built.label() == "bar" {
-                    platform::set_bar(built.hwnd()?.0 as usize);
+                match built.label() {
+                    "bar" => platform::set_bar(built.hwnd()?.0 as usize),
+                    "main" => platform::set_main(built.hwnd()?.0 as usize),
+                    _ => {}
                 }
                 #[cfg(not(windows))]
                 drop(built);
@@ -773,6 +808,13 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+            }
+        })
+        // A page that loads again has no text area with the focus, and won't say that it lost it. Hiding the window
+        // changes nothing: a hidden window is never in front, and the page is not told when it is shown again.
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main" && payload.event() == PageLoadEvent::Started {
+                platform::set_writing(false);
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -799,6 +841,10 @@ pub fn run() {
             snippets,
             save_snippet,
             delete_snippet,
+            notes,
+            save_note,
+            delete_note,
+            scratchpad_focus,
             dictate,
             fit_bar,
             bar_ready,
