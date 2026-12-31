@@ -22,7 +22,11 @@
   "bundle": {
     "active": true, "targets": ["nsis", "dmg"],
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
-    "resources": ["resources/*.gz"],
+    "resources": { "resources/*.gz": "resources/", "../LICENSE": "LICENSE.txt", "../NOTICE": "NOTICE.txt" },
+    "publisher": "VoiceFlow", "category": "Productivity", "homepage": "https://github.com/Aakash-Krishnan/voiceflow",
+    "copyright": "Copyright 2026 the VoiceFlow authors. Apache License 2.0.",
+    "shortDescription": "Free dictation that runs on your computer",
+    "windows": { "nsis": { "installMode": "currentUser", "installerIcon": "icons/icon.ico" } },
     "macOS": { "minimumSystemVersion": "13.3" }
   }
 }

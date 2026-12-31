@@ -1,0 +1,72 @@
+# Builds the Windows installer and tries it on a computer that has never had VoiceFlow: install, start, uninstall.
+name: Windows installer
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main, staging]
+    paths:
+      - .github/workflows/installer.yml
+      - src-tauri/tauri.conf.json
+      - src-tauri/Cargo.lock
+      - src-tauri/resources/**
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    name: Install, start and uninstall
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: rust-installer-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: rust-installer-
+      - run: rustup toolchain install stable --profile minimal
+      - run: npm ci
+      - run: Remove-Item -Recurse -Force -ErrorAction Ignore src-tauri/target/release/bundle; exit 0
+      - run: npm run tauri build -- --bundles nsis
+      - name: Install, start and uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Get-Item src-tauri/target/release/bundle/nsis/*-setup.exe
+          Start-Process $setup -ArgumentList '/S' -Wait
+          $folder = Join-Path $env:LOCALAPPDATA 'VoiceFlow'
+          foreach ($file in 'voiceflow.exe', 'LICENSE.txt', 'NOTICE.txt', 'resources/en-ru-uk.tzf.gz', 'resources/silero_vad.onnx.gz', 'resources/tinylid.bin.gz') {
+            if (-not (Test-Path (Join-Path $folder $file))) { throw "$file was not installed" }
+          }
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
+          $app = Start-Process (Join-Path $folder 'voiceflow.exe') -PassThru
+          $pages = @()
+          for ($i = 0; $i -lt 60 -and $pages.Count -lt 2; $i++) {
+            Start-Sleep 1
+            if ($app.HasExited) { throw "VoiceFlow closed by itself, exit code $($app.ExitCode)" }
+            try { $pages = @((Invoke-RestMethod http://127.0.0.1:9333/json) | Where-Object type -eq 'page') } catch {}
+          }
+          if ($pages.Count -lt 2) { throw 'The windows did not open' }
+          "Open: $($pages.title -join ', ')"
+          Stop-Process $app -Force
+          Start-Sleep 2
+          Start-Process (Join-Path $folder 'uninstall.exe') -ArgumentList '/S' -Wait
+          for ($i = 0; $i -lt 30 -and (Test-Path (Join-Path $folder 'voiceflow.exe')); $i++) { Start-Sleep 1 }
+          if (Test-Path (Join-Path $folder 'voiceflow.exe')) { throw 'VoiceFlow was not uninstalled' }
+          'Installed, started and uninstalled.'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-installer
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          retention-days: 14
