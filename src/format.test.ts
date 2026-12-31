@@ -1,6 +1,6 @@
 import { describe, expect, it, test } from "vitest";
 import catalog from "../src-tauri/catalog.json";
-import { autoName, clock, dayLabel, detectable, keyNames, languageName, languageOptions, modifierName, modifierShortcut, modifiersOnly, noteTitle, shortCode, shortDate, shortcutFrom } from "./format";
+import { autoName, clock, dayLabel, dayStarts, daysThisWeek, detectable, duration, keyNames, languageName, languageOptions, modifierName, modifierShortcut, modifiersOnly, noteTitle, shortCode, shortDate, shortcutFrom } from "./format";
 
 const press = (code: string, mods = {}) => ({ code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods });
 
@@ -85,4 +85,32 @@ test("a note is titled by its first line, and dated briefly", () => {
   expect(shortDate(now - 3_600_000, now)).toBe("Today");
   expect(shortDate(new Date(2026, 0, 2).getTime(), now)).not.toContain("2026");
   expect(shortDate(new Date(2025, 0, 2).getTime(), now)).toContain("2025");
+});
+
+test("local days begin at midnight, also when the clocks change", () => {
+  const zone = process.env.TZ;
+  process.env.TZ = "Europe/Berlin";
+  try {
+    const days = dayStarts(4, new Date(2026, 2, 31, 0, 0).getTime());
+    expect(days).toEqual([28, 29, 30, 31].map((d) => new Date(2026, 2, d).getTime()));
+    expect(days.slice(1).map((d, i) => (d - days[i]) / 3_600_000)).toEqual([24, 23, 24]);
+    const late = new Date(2026, 9, 25, 23, 59).getTime();
+    expect(dayStarts(2, late)).toEqual([new Date(2026, 9, 24).getTime(), new Date(2026, 9, 25).getTime()]);
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
+});
+
+test("the week begins on Monday", () => {
+  expect(daysThisWeek(new Date(2026, 11, 28, 0, 0).getTime())).toBe(1); // a Monday
+  expect(daysThisWeek(new Date(2027, 0, 1, 12).getTime())).toBe(5); // a Friday
+  expect(daysThisWeek(new Date(2027, 0, 3, 23, 59).getTime())).toBe(7); // a Sunday
+});
+
+test("a time saved is told to the minute", () => {
+  expect(duration(0)).toBe("0 min");
+  expect(duration(59)).toBe("Under 1 min");
+  expect(duration(61)).toBe("1 min");
+  expect(duration(3 * 3600 + 25 * 60)).toBe("3 h 25 min");
 });

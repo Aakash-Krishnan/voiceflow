@@ -2,6 +2,7 @@
 use crate::{
     hold,
     spot::Place,
+    stats::Spoken,
     text::{Options, Snippet, Word},
 };
 use rusqlite::{Connection, OptionalExtension, Result as Sql, params};
@@ -245,6 +246,13 @@ impl Store {
             .collect()
     }
 
+    /// All of the history, as far as the statistics need it.
+    pub fn spoken(&self) -> Sql<Vec<Spoken>> {
+        let db = self.db.lock().unwrap();
+        let mut q = db.prepare("SELECT created, text, seconds FROM history")?;
+        q.query_map([], |r| Ok(Spoken { created: r.get(0)?, text: r.get(1)?, seconds: r.get(2)? }))?.collect()
+    }
+
     pub fn entry(&self, id: i64) -> Sql<Option<Entry>> {
         self.db.lock().unwrap().query_row(&format!("{ENTRY} WHERE id = ?"), [id], entry).optional()
     }
@@ -376,6 +384,19 @@ mod tests {
         assert!(s.history("", None).unwrap().is_empty());
         // a new recording must never pick up an old one's id
         assert!(s.add_history("next", "en", 1.0, None).unwrap() > id);
+    }
+
+    #[test]
+    fn statistics_are_counted_from_the_whole_history_and_drop_what_is_deleted() {
+        let s = store("statistics");
+        let first = s.add_history("one two", "en", 2.0, None).unwrap();
+        for _ in 0..60 {
+            s.add_history("three", "en", 1.0, None).unwrap();
+        }
+        let count = || crate::stats::count(&s.spoken().unwrap(), &[0]);
+        assert_eq!((count().dictations, count().words), (61, 62));
+        s.delete_history(first).unwrap();
+        assert_eq!((count().dictations, count().words), (60, 60));
     }
 
     #[test]

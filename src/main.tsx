@@ -7,10 +7,11 @@ import { History } from "./History";
 import { Dictionary, Snippets } from "./Lists";
 import { Scratchpad } from "./Scratchpad";
 import { SettingsPage } from "./SettingsPage";
+import { Statistics } from "./Statistics";
 import { Notices, useRun } from "./ui";
 import "./style.css";
 
-const TABS = ["History", "Scratchpad", "Dictionary", "Snippets", "Settings"] as const;
+const TABS = ["History", "Scratchpad", "Dictionary", "Snippets", "Statistics", "Settings"] as const;
 
 function App() {
   const run = useRun();
@@ -87,6 +88,7 @@ function App() {
         {tab === "Scratchpad" && <Scratchpad />}
         {tab === "Dictionary" && <Dictionary />}
         {tab === "Snippets" && <Snippets />}
+        {tab === "Statistics" && <Statistics />}
         {tab === "Settings" && <SettingsPage settings={settings} onChange={save} models={models} />}
       </main>
     </div>

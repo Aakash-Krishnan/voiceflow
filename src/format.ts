@@ -174,6 +174,24 @@ export function dayLabel(time: number, now = Date.now()): string {
   return new Date(time).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
 }
 
+/** The starts of the last `count` local days, the oldest first and today's last. */
+export function dayStarts(count: number, now = Date.now()): number[] {
+  const today = new Date(now);
+  // By date, not by 24 hours: a day with a clock change is shorter or longer.
+  return Array.from({ length: count }, (_, i) => new Date(today.getFullYear(), today.getMonth(), today.getDate() - (count - 1 - i)).getTime());
+}
+
+/** How many days of this week, which begins on Monday, there have been, today included. */
+export const daysThisWeek = (now = Date.now()) => ((new Date(now).getDay() + 6) % 7) + 1;
+
+/** A time saved, to the minute. */
+export function duration(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 1) return seconds > 0 ? "Under 1 min" : "0 min";
+  const hours = Math.floor(minutes / 60);
+  return hours ? `${hours.toLocaleString("en")} h ${minutes % 60} min` : `${minutes} min`;
+}
+
 /** A note's title: its first line that says something. */
 export const noteTitle = (text: string) => /\S.*/.exec(text)?.[0].trimEnd() ?? "New note";
 
