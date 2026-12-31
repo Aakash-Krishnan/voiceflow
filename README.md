@@ -177,6 +177,9 @@ This makes an installer (NSIS on Windows, a disk image on macOS 13.3 or newer). 
 
 ## Credits and licences
 
+VoiceFlow is free to use, change and share under the [Apache License 2.0](LICENSE). Copyright 2026 the VoiceFlow
+authors. It is built on:
+
 - [tinyasr](https://github.com/dkaraush/tinyasr) does the speech recognition. The code and models are under the
   Apache License 2.0; a copy is in [`vendor/tinyasr/LICENSE`](vendor/tinyasr/LICENSE). Its authors state that the
   models were trained primarily on [YODAS v3](https://huggingface.co/datasets/espnet/yodas3) (ESPnet,
