@@ -1,0 +1,49 @@
+name: Checks
+
+on:
+  pull_request:
+    branches: [main, staging]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.head_ref }}
+  cancel-in-progress: true
+
+jobs:
+  source-branch:
+    name: Right source branch
+    runs-on: ubuntu-latest
+    steps:
+      - name: Only staging may be merged into main
+        if: github.base_ref == 'main' && (github.head_ref != 'staging' || github.event.pull_request.head.repo.full_name != github.repository)
+        run: |
+          echo "::error::Open this pull request against staging. Only staging is merged into main."
+          exit 1
+
+  checks:
+    name: Checks on Windows
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: rust-windows-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: rust-windows-
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - run: npm ci
+      - run: npx playwright install chromium
+      - run: npm run build
+      - run: npm run check

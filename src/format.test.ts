@@ -1,6 +1,6 @@
 import { describe, expect, it, test } from "vitest";
 import catalog from "../src-tauri/catalog.json";
-import { clock, dayLabel, keyNames, languageName, languageOptions, modifierName, modifiersOnly, modifierShortcut, shortCode, shortcutFrom } from "./format";
+import { clock, dayLabel, keyNames, languageName, languageOptions, modifierName, modifiersOnly, modifierShortcut, shortCode, shortcutFrom, autoName, detectable } from "./format";
 
 const press = (code: string, mods = {}) => ({ code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods });
 
@@ -67,4 +67,13 @@ describe("the list of languages", () => {
     expect(bengali("")).toBe("bn.tzf.gz");
     expect(bengali("gu-bn-pa-si-or-as.tzf.gz")).toBe("gu-bn-pa-si-or-as.tzf.gz");
   });
+});
+
+test("auto-detect chooses among the languages spoken that are here, and needs two", () => {
+  const pack = (langs: string[], installed: boolean) => ({ file: langs.join(), name: "", langs, bytes: 1, installed, bundled: installed, damaged: false });
+  const options = languageOptions([pack(["en", "ru"], true), pack(["ar", "ar-EG"], true), pack(["hi"], false)]);
+  // Hindi's model is not here, and the two Arabics sound the same
+  expect(detectable(["en", "hi", "ar-EG", "ar"], options)).toEqual(["en", "ar-EG"]);
+  expect(autoName(["en", "ar-EG"])).toBe("Auto-detect (English, Arabic (Egypt))");
+  expect(autoName(detectable(["en"], options))).toBe("Auto-detect (add another language first)");
 });

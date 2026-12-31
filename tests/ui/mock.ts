@@ -44,6 +44,8 @@ declare global {
 
 const settings: Settings = {
   language: "en",
+  auto_language: false,
+  languages: ["en"],
   device: "",
   hold_shortcut: "Ctrl+Shift",
   toggle_shortcut: "Ctrl+Alt+Shift+Space",
@@ -78,7 +80,10 @@ const running = () => Object.entries(state.downloads.packs).filter(([, d]) => d.
 const announce = () => emit("downloads", structuredClone(state.downloads));
 
 async function setLanguage(language: string) {
-  state.settings = { ...state.settings, language };
+  const { auto_language: auto, languages } = state.settings;
+  const spoken = languages.includes(language) ? languages : [...languages, language];
+  // As in Rust: a download that finishes while auto-detect is on only adds its language.
+  state.settings = { ...state.settings, languages: spoken, language: auto ? state.settings.language : language };
   await emit("settings", { ...state.settings });
   await emit("bar", barState());
 }
@@ -119,6 +124,7 @@ type Args = {
   snippet: Snippet;
   file: string;
   language: string;
+  spoken: boolean;
 };
 
 const nextId = (items: { id: number }[]) => Math.max(0, ...items.map((i) => i.id)) + 1;
@@ -128,8 +134,8 @@ function save<T extends { id: number }>(items: T[], item: T): T[] {
 }
 
 function barState(): BarState {
-  const { always_show_bar: pill, hold_shortcut: shortcut, language } = state.settings;
-  return { pill, edge: state.edge, shortcut, language, problem: state.startupProblem };
+  const { always_show_bar: pill, hold_shortcut: shortcut, language, auto_language: auto, languages: spoken } = state.settings;
+  return { pill, edge: state.edge, shortcut, language, auto, spoken, problem: state.startupProblem };
 }
 
 async function answer(cmd: string, args: Args): Promise<unknown> {
@@ -137,8 +143,8 @@ async function answer(cmd: string, args: Args): Promise<unknown> {
     case "get_settings":
       return { ...state.settings };
     case "save_settings":
-      // As in Rust: everything but the language.
-      state.settings = { ...args.settings, language: state.settings.language };
+      // As in Rust: everything but the choice of languages.
+      state.settings = { ...args.settings, language: state.settings.language, auto_language: state.settings.auto_language, languages: state.settings.languages };
       await emit("settings", { ...state.settings });
       await emit("bar", barState());
       return;
@@ -146,8 +152,21 @@ async function answer(cmd: string, args: Args): Promise<unknown> {
       state.downloads.wanted = null;
       for (const [file, d] of Object.entries(state.downloads.packs)) if (d.error !== null) delete state.downloads.packs[file];
       await announce();
+      state.settings.auto_language = false;
       await setLanguage(args.language);
       return;
+    case "set_auto":
+      state.settings = { ...state.settings, auto_language: true };
+      await emit("settings", { ...state.settings });
+      await emit("bar", barState());
+      return;
+    case "set_spoken": {
+      const others = state.settings.languages.filter((l) => l !== args.language);
+      state.settings = { ...state.settings, languages: args.spoken ? [...others, args.language] : others };
+      await emit("settings", { ...state.settings });
+      await emit("bar", barState());
+      return;
+    }
     case "downloads":
       return structuredClone(state.downloads);
     case "bar_ready":
