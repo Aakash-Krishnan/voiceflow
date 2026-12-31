@@ -5,9 +5,9 @@ import { calls, lastCall, open } from "./helpers";
 test.use({ viewport: { width: 400, height: 140 } });
 
 const status = (page: Page, change: Partial<Status>) =>
-  page.evaluate((s) => window.mock.emit("status", s), { phase: "idle", level: 0, seconds: 0, message: "", sounds: false, preview: true, ...change });
+  page.evaluate((s) => window.mock.emit("status", s), { phase: "idle", level: 0, seconds: 0, message: "", sounds: false, preview: true, language: null, ...change });
 const change = (page: Page, state: Partial<BarState>) =>
-  page.evaluate((s) => window.mock.emit("bar", s), { pill: true, edge: "bottom", shortcut: "Ctrl+Shift", language: "en", problem: null, ...state });
+  page.evaluate((s) => window.mock.emit("bar", s), { pill: true, edge: "bottom", shortcut: "Ctrl+Shift", language: "en", auto: false, spoken: ["en"], problem: null, ...state });
 
 const pill = (page: Page) => page.getByTestId("pill");
 const mark = (page: Page) => page.getByRole("img");

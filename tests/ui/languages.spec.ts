@@ -33,7 +33,7 @@ const search = (page: Page) => page.getByRole("combobox", { name: "Search langua
 const row = (page: Page, name: string) => list(page).getByRole("listitem").filter({ hasText: new RegExp(`^${name}`) });
 const names = (page: Page, of: string) => list(page).getByRole("list", { name: of }).getByTestId("name").allTextContents();
 const box = async (page: Page, of = root(page)) => (await of.boundingBox())!;
-const status = (page: Page, phase: Status["phase"]) => page.evaluate((p) => window.mock.emit("status", { phase: p, level: 0, seconds: 0, message: "", sounds: false }), phase);
+const status = (page: Page, phase: Status["phase"]) => page.evaluate((p) => window.mock.emit("status", { phase: p, level: 0, seconds: 0, message: "", sounds: false, preview: false, language: null }), phase);
 const count = async (page: Page, cmd: string) => (await calls(page, cmd)).length;
 
 async function start(page: Page, options: Parameters<typeof open>[1] = {}) {
@@ -144,7 +144,8 @@ test("the arrows move and Enter chooses", async ({ page }) => {
   await expect(search(page)).toHaveAttribute("aria-activedescendant", "language-it");
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press("ArrowUp");
-  await expect(search(page)).toHaveAttribute("aria-activedescendant", "language-en");
+  // above the first language is auto-detect, and nothing above that
+  await expect(search(page)).toHaveAttribute("aria-activedescendant", "language-auto");
   for (let i = 0; i < 12; i++) await page.keyboard.press("ArrowDown");
   const active = list(page).locator(`#${await search(page).getAttribute("aria-activedescendant")}`);
   await expect(active).toBeInViewport();

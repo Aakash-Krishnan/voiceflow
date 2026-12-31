@@ -1,6 +1,7 @@
 //! The one thread that records, and inserts what the recognizer hears. Everything else sends it a [`Cmd`].
 use crate::{
     App, audio,
+    engine::Listening,
     hold::{Action, Running},
     live::{Live, Outbox},
     platform::{
@@ -78,7 +79,19 @@ struct Status {
     sounds: bool,
     /// The bar is to show the words.
     preview: bool,
+    /// With auto-detect, the language it found, once it has.
+    language: Option<String>,
 }
+
+/// What the Flow Bar is told about auto-detect during one dictation.
+#[derive(Default)]
+struct Told {
+    language: Option<String>,
+    /// Said once: it doesn't work.
+    notice: String,
+}
+
+const UNDETECTED: &str = "Auto-detect isn't working, so the language you spoke last is used. Reinstall VoiceFlow.";
 
 /// What the Flow Bar shows of the words: those that have settled, and those that may still change.
 #[derive(Clone, Default, PartialEq, Serialize)]
@@ -132,28 +145,30 @@ pub fn run(app: AppHandle, commands: Receiver<Cmd>) {
             _ => continue,
         };
         let sounds = app.state::<App>().settings().sounds;
-        let send = |phase, message: &str| {
-            let status = Status { phase, level: 0.0, seconds: 0, message: message.into(), sounds, preview: false };
-            let _ = app.emit("status", status);
-        };
         set_running(if mode == Mode::Hold { Running::Hold } else { Running::HandsFree });
         // First, so that the text goes to the app the user was in, not to the search box.
         crate::bar::end_list_now(&app);
         crate::bar::dictation_started(&app);
         crate::set_recording(&app, true);
-        let result = dictate(&app, &commands, &mut next, mode);
+        let mut told = Told::default();
+        let result = dictate(&app, &commands, &mut next, mode, &mut told);
+        let send = |phase, message: &str| {
+            let (message, language) = (message.into(), told.language.clone());
+            let status = Status { phase, level: 0.0, seconds: 0, message, sounds, preview: false, language };
+            let _ = app.emit("status", status);
+        };
         crate::set_recording(&app, false);
         set_running(Running::Idle);
         // What the "Copy" button beside "Done" copies.
         let mut unseen = None;
         let mut linger = match result {
             Ok(Done::Pasted) => {
-                send(Phase::Pasted, "");
-                700
+                send(Phase::Pasted, &told.notice);
+                if told.notice.is_empty() { 700 } else { 3500 }
             }
             Ok(Done::Check(text)) => {
                 unseen = Some(text);
-                send(Phase::Check, "");
+                send(Phase::Check, &told.notice);
                 4000
             }
             Ok(Done::Copied) => {
@@ -265,7 +280,26 @@ fn outcome(paste: Paste, partly: bool, saved: bool) -> Result<Done, String> {
     }
 }
 
-fn dictate(app: &AppHandle, commands: &Receiver<Cmd>, next: &mut Option<Cmd>, mode: Mode) -> Result<Done, String> {
+/// Takes note of the language once the recognizer knows it.
+fn learn(app: &App, listening: &Listening, auto: bool, live: &mut Live, language: &mut String, told: &mut Told) {
+    let Some(chosen) = listening.chosen() else { return };
+    language.clone_from(&chosen.language);
+    live.set_language(language);
+    if auto {
+        told.language = Some(language.clone());
+    }
+    if chosen.undetected && !app.warned.swap(true, Ordering::Relaxed) {
+        told.notice = UNDETECTED.into();
+    }
+}
+
+fn dictate(
+    app: &AppHandle,
+    commands: &Receiver<Cmd>,
+    next: &mut Option<Cmd>,
+    mode: Mode,
+    told: &mut Told,
+) -> Result<Done, String> {
     let state = app.state::<App>();
     let settings = state.settings();
     // Whether words are typed while the user speaks. If not, the bar is the only place to see them.
@@ -275,10 +309,10 @@ fn dictate(app: &AppHandle, commands: &Receiver<Cmd>, next: &mut Option<Cmd>, mo
     // Record first: the recognizer may still be loading its model, and takes the audio when it is ready.
     let mic = audio::start(&settings.device)?;
     let start = Instant::now();
-    let status = |phase, level, preview| {
+    let status = |phase, level, preview, told: &Told| {
         let seconds = start.elapsed().as_secs();
-        let message = String::new();
-        let _ = app.emit("status", Status { phase, level, seconds, message, sounds: settings.sounds, preview });
+        let (message, sounds, language) = (told.notice.clone(), settings.sounds, told.language.clone());
+        let _ = app.emit("status", Status { phase, level, seconds, message, sounds, preview, language });
     };
     let follow = |route: &mut Route| {
         let secret = route.secret();
@@ -288,15 +322,18 @@ fn dictate(app: &AppHandle, commands: &Receiver<Cmd>, next: &mut Option<Cmd>, mo
             let _ = app.emit_to("bar", "preview", Preview::default());
         }
     };
-    status(Phase::Listening, 0.0, route.shows_words(typing));
+    status(Phase::Listening, 0.0, route.shows_words(typing), told);
     let mut preview_open = route.shows_words(typing);
 
     let words = state.store.words().unwrap_or_default();
     let snippets = state.store.snippets().unwrap_or_default();
-    let mut live = Live::new(&settings.language, settings.cleanup, words.clone(), snippets.clone());
+    // With auto-detect, the language is a guess until the recognizer has heard enough.
+    let speech = state.speech();
+    let mut language = speech.likely().to_string();
+    let mut live = Live::new(&language, settings.cleanup, words.clone(), snippets.clone());
     let mut outbox = Outbox::default();
     let mut shown = Preview::default();
-    let mut listening = state.recognizer.listen(settings.language.clone(), words.clone());
+    let mut listening = state.recognizer.listen(speech, words.clone());
     let mut recording: Vec<f32> = Vec::new();
     let (mut mute, mut mute_tried) = (None, !settings.mute_others);
     let (mut heard, mut drawn, mut level) = (Instant::now(), Instant::now(), 0f32);
@@ -330,7 +367,12 @@ fn dictate(app: &AppHandle, commands: &Receiver<Cmd>, next: &mut Option<Cmd>, mo
         if let Some(Err(error)) = listening.text(Duration::ZERO) {
             return Err(error);
         }
+        if told.language.is_none() {
+            learn(&state, &listening, settings.auto_language, &mut live, &mut language, told);
+        }
         for update in listening.updates() {
+            // Known before the first words are sent.
+            learn(&state, &listening, settings.auto_language, &mut live, &mut language, told);
             let settled = live.update(&update);
             if settings.live_typing {
                 outbox.add(&settled);
@@ -358,7 +400,7 @@ fn dictate(app: &AppHandle, commands: &Receiver<Cmd>, next: &mut Option<Cmd>, mo
         if preview != preview_open || drawn.elapsed() > Duration::from_millis(50) {
             drawn = Instant::now();
             preview_open = preview;
-            status(Phase::Listening, std::mem::take(&mut level), preview);
+            status(Phase::Listening, std::mem::take(&mut level), preview, told);
         }
         if recording.len() >= MAX_SECONDS * audio::RATE as usize {
             break;
@@ -371,7 +413,7 @@ fn dictate(app: &AppHandle, commands: &Receiver<Cmd>, next: &mut Option<Cmd>, mo
     set_running(Running::Writing);
     drop(mic);
     drop(mute);
-    status(Phase::Working, 0.0, preview_open);
+    status(Phase::Working, 0.0, preview_open, told);
 
     listening.finish();
     let mut heard_all = None;
@@ -382,7 +424,13 @@ fn dictate(app: &AppHandle, commands: &Receiver<Cmd>, next: &mut Option<Cmd>, mo
         follow(&mut route);
         if route.shows_words(typing) != preview_open {
             preview_open = !preview_open;
-            status(Phase::Working, 0.0, preview_open);
+            status(Phase::Working, 0.0, preview_open, told);
+        }
+        if told.language.is_none() {
+            learn(&state, &listening, settings.auto_language, &mut live, &mut language, told);
+            if told.language.is_some() {
+                status(Phase::Working, 0.0, preview_open, told);
+            }
         }
         if heard_all.is_none() {
             heard_all = listening.text(Duration::from_millis(20));
@@ -395,7 +443,12 @@ fn dictate(app: &AppHandle, commands: &Receiver<Cmd>, next: &mut Option<Cmd>, mo
             break text?;
         }
     };
-    let text = text::process(&raw, &settings.language, settings.cleanup, &words, &snippets);
+    learn(&state, &listening, settings.auto_language, &mut live, &mut language, told);
+    let text = text::process(&raw, &language, settings.cleanup, &words, &snippets);
+    // The next recording is likely to be in the same language.
+    if settings.auto_language && !text.is_empty() {
+        *state.last.lock().unwrap() = Some(language.clone());
+    }
     let partly = outbox.inserted;
     if text.is_empty() && !partly {
         return Err(nothing_heard(&recording).into());
@@ -428,7 +481,7 @@ fn dictate(app: &AppHandle, commands: &Receiver<Cmd>, next: &mut Option<Cmd>, mo
     if !text.is_empty() {
         let seconds = recording.len() as f64 / f64::from(audio::RATE);
         let audio = settings.keep_audio.then_some(&recording[..]);
-        if let Err(e) = state.store.add_history(&text, &settings.language, seconds, audio) {
+        if let Err(e) = state.store.add_history(&text, &language, seconds, audio) {
             eprintln!("history: {e}");
             saved = false;
         }
@@ -457,18 +510,20 @@ pub fn retry(app: &AppHandle, id: i64) -> Result<(), String> {
     let settings = state.settings();
     let samples = audio::read_wav(&state.store.audio_path(id)).map_err(|_| "The recording is no longer available")?;
     let words = state.store.words().unwrap_or_default();
-    let listening = state.recognizer.transcribe(settings.language.clone(), words.clone(), &samples);
+    let speech = state.speech();
+    let listening = state.recognizer.transcribe(speech.clone(), words.clone(), &samples);
     let raw = loop {
         if let Some(text) = listening.text(Duration::from_secs(1)) {
             break text?;
         }
     };
+    let language = listening.chosen().map_or(speech.likely(), |c| &c.language);
     let snippets = state.store.snippets().unwrap_or_default();
-    let text = text::process(&raw, &settings.language, settings.cleanup, &words, &snippets);
+    let text = text::process(&raw, language, settings.cleanup, &words, &snippets);
     if text.is_empty() {
         return Err("Didn't catch any words".into());
     }
-    state.store.update_history(id, &text, &settings.language).map(|_| ()).map_err(|e| e.to_string())
+    state.store.update_history(id, &text, language).map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

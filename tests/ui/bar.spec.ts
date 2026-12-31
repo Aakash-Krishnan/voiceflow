@@ -5,7 +5,7 @@ import { lastCall, open } from "./helpers";
 test.use({ viewport: { width: 260, height: 64 } });
 
 const status = (page: Page, change: Partial<Status>) =>
-  page.evaluate((s) => window.mock.emit("status", s), { phase: "idle", level: 0, seconds: 0, message: "", sounds: true, preview: true, ...change });
+  page.evaluate((s) => window.mock.emit("status", s), { phase: "idle", level: 0, seconds: 0, message: "", sounds: true, preview: true, language: null, ...change });
 
 test("the Flow Bar in each phase", async ({ page }) => {
   // Without the resting pill, which has tests of its own, nothing is left between dictations.

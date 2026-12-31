@@ -3,7 +3,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttr
 import { createRoot } from "react-dom/client";
 import { api, type BarState, type Preview, type Status } from "./api";
 import { useModels } from "./downloads";
-import { clock, keyNames, languageName, languageOptions, megabytes, shortCode } from "./format";
+import { clock, detectable, keyNames, languageName, languageOptions, megabytes, shortCode } from "./format";
 import { LanguageList } from "./LanguageList";
 import "./bar.css";
 
@@ -162,12 +162,23 @@ function Microphone() {
   );
 }
 
+/** The language auto-detect found, said calmly, so that a wrong guess is noticed. */
+function Detected({ code }: { code: string | null }) {
+  return (
+    code && (
+      <span className="shrink-0 text-xs opacity-70" data-testid="detected">
+        {languageName(code)}
+      </span>
+    )
+  );
+}
+
 /**
  * The language being spoken, in a shape of its own beside the pill. A download shows as a ring around it, and trouble
  * as a "!" on it.
  */
 function LanguageIcon({ code, percent, alert, ...button }: { code: string; percent?: number; alert: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
-  const short = shortCode(code);
+  const short = code === "auto" ? "Auto" : shortCode(code);
   const running = percent !== undefined;
   return (
     <span
@@ -196,7 +207,7 @@ function LanguageIcon({ code, percent, alert, ...button }: { code: string; perce
  * The mark opens under the pointer; the language opens the list. Either can be used to drag both to the bottom, left or
  * right of the screen. Nothing moves by itself, so it costs nothing while it rests.
  */
-function Pill({ edge, shortcut, problem, language }: BarState) {
+function Pill({ edge, shortcut, problem, language, auto, spoken }: BarState) {
   /** Which of the two the pointer is on. */
   const [over, setOver] = useState<"pill" | "icon" | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -206,17 +217,18 @@ function Pill({ edge, shortcut, problem, language }: BarState) {
   const leaving = useRef(0);
   const press = useRef<{ x: number; y: number } | null>(null);
   const dragged = useRef(false);
-  const before = useRef(language);
+  const chosen = auto ? "auto" : language;
+  const before = useRef(chosen);
   useEffect(() => () => clearTimeout(leaving.current), []);
   // Asked again when the language changes: its model is what matters here.
   const { packs, downloads } = useModels(language);
 
   // Also when it was changed in the main window, or by a download that finished.
   useEffect(() => {
-    if (before.current === language) return;
-    before.current = language;
-    setSaid(languageName(language));
-  }, [language]);
+    if (before.current === chosen) return;
+    before.current = chosen;
+    setSaid(chosen === "auto" ? "Auto-detect" : languageName(chosen));
+  }, [chosen]);
   useEffect(() => {
     if (said === null) return;
     const timer = setTimeout(() => setSaid(null), CONFIRM);
@@ -269,10 +281,12 @@ function Pill({ edge, shortcut, problem, language }: BarState) {
   });
 
   const options = languageOptions(packs ?? []);
-  const current = options.find((o) => o.code === language);
-  const name = languageName(language);
-  // The model of the chosen language is gone or damaged: nothing can be dictated until it is here again.
-  const missing = current && !current.pack.installed ? current.pack : null;
+  // The model of the chosen language, or with auto-detect of one spoken, is gone or damaged: it is offered again.
+  const lacking = (auto ? [language, ...spoken] : [language]).map((code) => options.find((o) => o.code === code)).find((o) => o && !o.pack.installed);
+  const missing = lacking?.pack ?? null;
+  const troubled = lacking?.code ?? language;
+  const name = languageName(troubled);
+  const spokenAs = auto ? `Auto-detect (${detectable(spoken, options).map(languageName).join(", ")})` : languageName(language);
   const all = Object.entries(downloads.packs);
   const running = all.filter(([, d]) => d.error === null);
   const shown = running.find(([, d]) => d.language === downloads.wanted) ?? running[0];
@@ -293,12 +307,16 @@ function Pill({ edge, shortcut, problem, language }: BarState) {
     if (!pack.installed) return download(pack.file, code);
     setListed(false);
     // Choosing the current one again also means: don't switch when a download ends.
-    if (code !== language || downloads.wanted) void api.setLanguage(code).catch((e) => setSaid(String(e)));
+    if (auto || code !== language || downloads.wanted) void api.setLanguage(code).catch((e) => setSaid(String(e)));
+  };
+  const chooseAuto = () => {
+    setListed(false);
+    if (!auto) void api.setAuto().catch((e) => setSaid(String(e)));
   };
 
   const side = edge !== "bottom";
   const open = over === "pill" && !listed && !dragging;
-  const label = listed || dragging ? null : (said ?? (over === "icon" ? [name, ...news].join(" · ") : null));
+  const label = listed || dragging ? null : (said ?? (over === "icon" ? [spokenAs, ...news].join(" · ") : null));
   const colors = trouble ? "border-bar-text/70 bg-bar-alert" : "border-bar-text/55 bg-bar";
   const room = Math.min(320, window.screen.availHeight - (side ? 24 : 80));
 
@@ -336,7 +354,7 @@ function Pill({ edge, shortcut, problem, language }: BarState) {
                     type="button"
                     className="shrink-0 cursor-pointer rounded-full bg-bar-text px-2.5 py-1 font-semibold text-bar"
                     onClick={() => {
-                      if (!dragged.current) download(missing.file, language);
+                      if (!dragged.current) download(missing.file, troubled);
                     }}
                   >
                     {retrieving ? "Try again" : `Download ${megabytes(missing.bytes)}`}
@@ -370,10 +388,10 @@ function Pill({ edge, shortcut, problem, language }: BarState) {
     <div className={`flex items-center ${side ? "" : "ml-3 justify-self-start"} ${edge === "right" ? "flex-row-reverse" : ""}`}>
       <div className={`flex cursor-grab items-center justify-center ${side ? "h-9 min-w-9" : "h-10 min-w-8"}`} {...shape("icon")} data-testid="language">
         <LanguageIcon
-          code={language}
+          code={chosen}
           percent={percent}
           alert={Boolean(missing || failure)}
-          aria-label={[`Language: ${name}. Choose a language`, ...news].join(". ")}
+          aria-label={[`Language: ${spokenAs}. Choose a language`, ...news].join(". ")}
           aria-expanded={listed}
           onClick={() => {
             if (dragged.current) return;
@@ -402,7 +420,18 @@ function Pill({ edge, shortcut, problem, language }: BarState) {
     >
       {listed && !dragging && (
         <div className="p-1">
-          <LanguageList packs={packs} downloads={downloads} current={language} height={room} onChoose={choose} onClose={() => setListed(false)} />
+          <LanguageList
+            packs={packs}
+            downloads={downloads}
+            current={language}
+            auto={auto}
+            spoken={spoken}
+            height={room}
+            onChoose={choose}
+            onAuto={chooseAuto}
+            onSpoken={(code, on) => void api.setSpoken(code, on).catch((e) => setSaid(String(e)))}
+            onClose={() => setListed(false)}
+          />
         </div>
       )}
       {side ? (
@@ -488,9 +517,15 @@ function Bar() {
   if (status.preview && (listening || (status.phase === "working" && (preview.settled || preview.changing)))) {
     return (
       <div key="words" ref={fit} className="flex w-[420px] flex-col gap-1.5 rounded-2xl border border-bar-line bg-bar px-[7px] pt-2 pb-[7px]">
+        {status.message && (
+          <p className="px-2 text-xs leading-snug" role="alert">
+            {status.message}
+          </p>
+        )}
         <Words {...preview} />
         <div className="flex items-center justify-between gap-2.5">
           <Cancel />
+          <Detected code={status.language} />
           {listening ? (
             <Recording levels={levels} seconds={status.seconds} />
           ) : (
@@ -510,19 +545,27 @@ function Bar() {
     return (
       <div key="compact" ref={fit} className={`${shape} min-h-11 border-bar-line bg-bar py-1`}>
         <Cancel />
+        <Detected code={status.language} />
+        {status.message && (
+          <span className="max-w-[200px] text-xs leading-tight" role="alert">
+            {status.message}
+          </span>
+        )}
         <Recording levels={levels} seconds={status.seconds} />
       </div>
     );
   }
   const said = status.phase === "copied" || status.phase === "error";
   const done = status.phase === "pasted" ? "Done" : status.phase === "check" ? "Done. Not there?" : "Writing…";
-  const text = said ? status.message : done;
+  // A finished dictation can have something to add, such as that auto-detect doesn't work.
+  const text = said || (status.phase !== "working" && status.message) ? status.message : done;
   const colors = status.phase === "error" ? "border-bar-error-line bg-bar-error" : "border-bar-line bg-bar";
   return (
     <div key="note" ref={fit} className={`${shape} min-h-11 max-w-[250px] justify-center py-1 text-center text-xs leading-tight ${colors}`}>
       <span className="px-2" role="status">
         {text}
       </span>
+      {status.phase !== "error" && <Detected code={status.language} />}
       {status.phase === "working" && <Cancel />}
       {status.phase === "check" && (
         <button type="button" className="shrink-0 cursor-pointer rounded-full bg-bar-text px-2.5 py-1 font-semibold text-bar" title="Copy the text" onClick={() => api.dictate("copy")}>

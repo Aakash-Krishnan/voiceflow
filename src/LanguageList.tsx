@@ -1,31 +1,83 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { api, type Downloads, type Pack } from "./api";
-import { languageOptions, megabytes, ownName, searchLanguages } from "./format";
+import { detectable, languageName, languageOptions, megabytes, ownName, searchLanguages } from "./format";
 
 type Option = ReturnType<typeof languageOptions>[number] & { own: string | null };
 type Props = {
   packs: Pack[] | null;
   downloads: Downloads;
   current: string;
+  /** Auto-detect is what is chosen. */
+  auto: boolean;
+  /** The languages the user speaks. */
+  spoken: string[];
   /** The tallest it may be, in CSS pixels. */
   height: number;
   /** A language was chosen: it is here, or has to be downloaded first. */
   onChoose: (option: Option) => void;
+  onAuto: () => void;
+  onSpoken: (code: string, spoken: boolean) => void;
   onClose: () => void;
 };
 
 const heading = "px-2.5 pt-1.5 pb-0.5 text-[11px] font-semibold tracking-wide uppercase opacity-55";
 const icon = "size-3.5 shrink-0";
+const AUTO = "auto";
+const tick = (
+  <svg viewBox="0 0 16 16" className={`${icon} text-amber`} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <path d="m3 8.5 3.25 3.25L13 5" />
+  </svg>
+);
+
+/** Which languages the user speaks, where auto-detect can be turned on once there are two. */
+function Spoken({ options, spoken, current, candidates, onSpoken, onAuto, onBack }: { options: Option[]; spoken: string[]; current: string; candidates: string[]; onSpoken: Props["onSpoken"]; onAuto: () => void; onBack: () => void }) {
+  const first = useRef<HTMLButtonElement>(null);
+  useEffect(() => first.current?.focus(), []);
+  const enough = candidates.length >= 2;
+  return (
+    <>
+      <div className="flex items-center gap-2 border-b border-bar-line p-1.5">
+        <button ref={first} type="button" className="cursor-pointer rounded-lg px-2 py-1 hover:bg-bar-button" onClick={onBack}>
+          ← Back
+        </button>
+        <h2 className="font-semibold">Languages I speak</h2>
+      </div>
+      <p className="px-2.5 pt-2 pb-1 leading-snug" role="status">
+        {enough ? "Auto-detect picks from the ticked languages." : "Add another language you speak first."}
+      </p>
+      <ul className="slim min-h-0 flex-1 overflow-y-auto p-1" aria-label="Languages I speak">
+        {options
+          .filter((o) => o.pack.installed)
+          .map(({ code, name }) => (
+            <li key={code}>
+              <label className="flex min-h-8 cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1 hover:bg-bar-button">
+                <input type="checkbox" className="accent-amber" checked={spoken.includes(code)} disabled={code === current && spoken.includes(code)} onChange={(e) => onSpoken(code, e.target.checked)} />
+                {name}
+              </label>
+            </li>
+          ))}
+        <li className="px-2.5 py-1 leading-snug opacity-55">To add one that isn't here, go back and choose it.</li>
+      </ul>
+      <div className="border-t border-bar-line p-1.5">
+        <button type="button" className="w-full cursor-pointer rounded-lg bg-amber px-2.5 py-1.5 font-semibold text-bar hover:bg-amber-hover disabled:cursor-default disabled:opacity-40" disabled={!enough} onClick={onAuto}>
+          Use auto-detect
+        </button>
+      </div>
+    </>
+  );
+}
 
 /**
- * The languages to speak, with a search box: those whose model is here, then the rest. While it is on screen the bar
+ * The languages to speak, with a search box: auto-detect, those whose model is here, then the rest. While it is on screen the bar
  * has the keyboard.
  */
-export function LanguageList({ packs, downloads, current, height, onChoose, onClose }: Props) {
+export function LanguageList({ packs, downloads, current, auto, spoken, height, onChoose, onAuto, onSpoken, onClose }: Props) {
   const input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
-  /** The row the arrows are on. */
-  const [at, setAt] = useState(0);
+  /** The row the arrows are on, or null for the usual one: what is chosen if at the top, else the first language. */
+  const [at, setAt] = useState<number | null>(null);
+  /** Saying which languages the user speaks, for auto-detect. */
+  const [asking, setAsking] = useState(false);
 
   useEffect(() => {
     input.current?.focus();
@@ -39,28 +91,41 @@ export function LanguageList({ packs, downloads, current, height, onChoose, onCl
   const ready = options.filter((o) => o.pack.installed);
   const more = options.filter((o) => !o.pack.installed);
   const found = searchLanguages([...ready, ...more], query);
-  const active = found[Math.min(at, found.length - 1)];
+  const candidates = detectable(spoken, options);
+  const canDetect = candidates.length >= 2;
+  const offered = !searching || "auto-detect".includes(query.trim().toLowerCase());
+  // The codes the arrows go through.
+  const items = [...(offered ? [AUTO] : []), ...found.map((o) => o.code)];
+  const index = Math.min(at ?? (offered && !searching && !auto ? 1 : 0), items.length - 1);
+  const active = items[index];
+  const chooseAuto = () => (canDetect ? onAuto() : setAsking(true));
+  const choose = (code: string) => {
+    if (code === AUTO) return chooseAuto();
+    const option = found.find((o) => o.code === code);
+    if (option) onChoose(option);
+  };
 
   const keys = (e: KeyboardEvent) => {
     if (e.nativeEvent.isComposing) return;
     if (e.key === "Escape") {
       e.preventDefault();
-      if (query) search("");
+      if (asking) setAsking(false);
+      else if (query) search("");
       else onClose();
     } else if (e.target !== input.current) return;
     else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      const next = Math.max(0, Math.min(found.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)));
+      const next = Math.max(0, Math.min(items.length - 1, index + (e.key === "ArrowDown" ? 1 : -1)));
       setAt(next);
-      document.getElementById(`language-${found[next]?.code}`)?.scrollIntoView({ block: "nearest" });
+      document.getElementById(`language-${items[next]}`)?.scrollIntoView({ block: "nearest" });
     } else if (e.key === "Enter" && active) {
       e.preventDefault();
-      onChoose(active);
+      choose(active);
     }
   };
   const search = (text: string) => {
     setQuery(text);
-    setAt(0);
+    setAt(null);
   };
 
   const rows = (list: Option[]) =>
@@ -75,8 +140,8 @@ export function LanguageList({ packs, downloads, current, height, onChoose, onCl
           <button
             type="button"
             id={`language-${code}`}
-            className={`flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1 text-left hover:bg-bar-button aria-[current=true]:font-semibold ${code === active?.code ? "bg-bar-button" : ""}`}
-            aria-current={code === current && pack.installed ? "true" : undefined}
+            className={`flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1 text-left hover:bg-bar-button aria-[current=true]:font-semibold ${code === active ? "bg-bar-button" : ""}`}
+            aria-current={!auto && code === current && pack.installed ? "true" : undefined}
             // The search box keeps the keyboard.
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => onChoose(option)}
@@ -92,11 +157,7 @@ export function LanguageList({ packs, downloads, current, height, onChoose, onCl
             {running ? (
               <span className="text-[11px] text-amber tabular-nums">{running.percent}%</span>
             ) : pack.installed ? (
-              code === current && (
-                <svg viewBox="0 0 16 16" className={`${icon} text-amber`} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                  <path d="m3 8.5 3.25 3.25L13 5" />
-                </svg>
-              )
+              !auto && code === current && tick
             ) : (
               <>
                 <span className="shrink-0 text-[11px] tabular-nums opacity-55">{megabytes(pack.bytes)}</span>
@@ -132,8 +193,33 @@ export function LanguageList({ packs, downloads, current, height, onChoose, onCl
       </>
     );
 
+  const autoRow = offered && (
+    <ul aria-label="Automatic">
+      <li>
+        <button
+          type="button"
+          id={`language-${AUTO}`}
+          className={`flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1 text-left hover:bg-bar-button aria-[current=true]:font-semibold ${active === AUTO ? "bg-bar-button" : ""}`}
+          aria-current={auto ? "true" : undefined}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={chooseAuto}
+        >
+          <span className="min-w-0 flex-1">
+            Auto-detect
+            <span className="block text-[11px] font-normal opacity-55">{canDetect ? candidates.map(languageName).join(", ") : "Add another language you speak first"}</span>
+          </span>
+          {auto && tick}
+        </button>
+      </li>
+    </ul>
+  );
+
   return (
     <div className="flex w-[260px] flex-col overflow-hidden rounded-2xl border border-bar-line bg-bar text-xs leading-tight" style={{ height }} data-testid="languages" onKeyDown={keys}>
+      {asking ? (
+        <Spoken options={options} spoken={spoken} current={current} candidates={candidates} onSpoken={onSpoken} onAuto={onAuto} onBack={() => setAsking(false)} />
+      ) : (
+      <>
       <div className="border-b border-bar-line p-1.5">
         <input
           ref={input}
@@ -144,7 +230,8 @@ export function LanguageList({ packs, downloads, current, height, onChoose, onCl
           role="combobox"
           aria-expanded
           aria-controls="language-results"
-          aria-activedescendant={active && `language-${active.code}`}
+          aria-activedescendant={active && `language-${active}`}
+          autoFocus
           autoComplete="off"
           spellCheck={false}
           value={query}
@@ -155,8 +242,11 @@ export function LanguageList({ packs, downloads, current, height, onChoose, onCl
         {!packs ? (
           <p className="p-3 opacity-55">Loading…</p>
         ) : searching ? (
-          found.length ? (
-            <ul aria-label="Matching languages">{rows(found)}</ul>
+          items.length ? (
+            <>
+              {autoRow}
+              {found.length > 0 && <ul aria-label="Matching languages">{rows(found)}</ul>}
+            </>
           ) : (
             <p className="p-3 leading-snug opacity-70" role="status">
               No language matches “{query.trim()}”.
@@ -164,11 +254,14 @@ export function LanguageList({ packs, downloads, current, height, onChoose, onCl
           )
         ) : (
           <>
-            {section("Ready to use", ready)}
+            {autoRow}
+            {section("Ready to use", ready, true)}
             {section("More languages", more, ready.length > 0)}
           </>
         )}
       </div>
+      </>
+      )}
     </div>
   );
 }

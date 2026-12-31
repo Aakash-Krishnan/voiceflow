@@ -12,6 +12,10 @@ pub const HOLD: u64 = 200;
 /// The longest pause between the two taps of a double-tap.
 pub const GAP: u64 = 400;
 
+/// A key pressed this shortly before the chosen ones, and not let go, is part of the same shortcut. Not longer: some
+/// keys never report their release, such as Play on many headsets, and must not block push to talk for good.
+const TOGETHER: u64 = 700;
+
 /// Kinds of modifier, as bits of a choice of keys. Bit `n` stands for the two physical keys at bits `2n` and `2n + 1`.
 pub const CTRL: u8 = 1;
 pub const ALT: u8 = 2;
@@ -134,6 +138,8 @@ pub struct Machine {
     inserted: bool,
     escape: bool,
     last_tap: Option<u64>,
+    /// When a key other than a modifier last went down, until one is let go. Not which one.
+    other: Option<u64>,
 }
 
 impl Machine {
@@ -152,12 +158,6 @@ impl Machine {
     /// Any modifier is down, so time and the mouse have to be watched.
     pub fn active(&self) -> bool {
         self.down != 0
-    }
-
-    #[cfg(any(windows, test))]
-    /// The chosen keys are down, not yet long enough to mean anything.
-    pub fn pending(&self) -> bool {
-        matches!(self.state, State::Pending(_))
     }
 
     /// The keys that are down as far as the system knows too.
@@ -193,6 +193,9 @@ impl Machine {
 
     pub fn key(&mut self, now: u64, key: Key, down: bool, running: Running) -> Reply {
         let mut reply = Reply::default();
+        if !matches!(key, Key::Modifier(_)) {
+            self.other = down.then_some(now);
+        }
         match (key, down) {
             (Key::Modifier(bit), true) if self.down & bit != 0 => {
                 // Auto-repeat would press a released key again.
@@ -204,6 +207,10 @@ impl Machine {
                 } else if kinds(bit) & self.chosen == 0 || matches!(self.state, State::Tapping(_)) {
                     reply.action = self.disqualify();
                 } else if self.state == State::Idle && self.matched() {
+                    if self.other.is_some_and(|t| now - t <= TOGETHER) {
+                        reply.action = self.disqualify();
+                        return reply;
+                    }
                     self.state = State::Pending(now);
                     // A tap that means something must not also change the keyboard layout or open a menu.
                     reply.mask = running == Running::HandsFree || self.last_tap.is_some_and(|t| now - t <= GAP);
@@ -264,7 +271,7 @@ impl Machine {
         }
     }
 
-    /// Time has passed. `other`: another key or a mouse button is down.
+    /// Time has passed. `other`: a mouse button is down.
     pub fn tick(&mut self, now: u64, other: bool, running: Running) -> Reply {
         let mut reply = Reply::default();
         if other {
@@ -397,6 +404,31 @@ mod tests {
     }
 
     use Action::{Abort, Cancel, Finish, Start, StopHandsFree};
+
+    #[test]
+    fn a_key_that_never_reports_its_release_does_not_block_push_to_talk() {
+        let mut m = Machine::default();
+        m.choose(CTRL | SHIFT);
+        m.key(0, Key::Other, true, Running::Idle);
+        m.key(5000, Key::Modifier(LCTRL), true, Running::Idle);
+        m.key(5010, Key::Modifier(LSHIFT), true, Running::Idle);
+        assert_eq!(m.tick(5010 + HOLD, false, Running::Idle).action, Some(Action::Start));
+    }
+
+    #[test]
+    fn a_key_already_held_makes_it_another_shortcut() {
+        for (released, expected) in [(false, None), (true, Some(Action::Start))] {
+            let mut m = Machine::default();
+            m.choose(CTRL | SHIFT);
+            m.key(1000, Key::Other, true, Running::Idle);
+            if released {
+                m.key(1100, Key::Other, false, Running::Idle);
+            }
+            m.key(1200, Key::Modifier(LCTRL), true, Running::Idle);
+            m.key(1210, Key::Modifier(LSHIFT), true, Running::Idle);
+            assert_eq!(m.tick(1210 + HOLD, false, Running::Idle).action, expected);
+        }
+    }
 
     #[test]
     fn modifier_only_choices_need_two_keys() {

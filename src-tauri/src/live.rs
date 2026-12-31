@@ -155,6 +155,11 @@ impl Live {
         Self { lang: lang.into(), cleanup, words, snippets, before: Vec::new(), typed: Vec::new() }
     }
 
+    /// The language turned out to be `lang`. Before the first words.
+    pub fn set_language(&mut self, lang: &str) {
+        self.lang = lang.into();
+    }
+
     /// The text that has settled since the last call, with the space before it.
     pub fn update(&mut self, update: &Update) -> String {
         let open = &update.open[..update.open.len().saturating_sub(UNSURE)];

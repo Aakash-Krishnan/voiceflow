@@ -21,7 +21,12 @@ const OLD_HOLD: &str = "Ctrl+Shift+Space";
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// The language chosen by hand. With auto-detect, the one to fall back on.
     pub language: String,
+    /// Find out which of `languages` is spoken, at each dictation.
+    pub auto_language: bool,
+    /// The languages the user speaks.
+    pub languages: Vec<String>,
     /// Empty: the system's default microphone.
     pub device: String,
     pub hold_shortcut: String,
@@ -43,6 +48,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             language: "en".into(),
+            auto_language: false,
+            languages: vec!["en".into()],
             device: String::new(),
             hold_shortcut: hold::DEFAULT.into(),
             toggle_shortcut: "Ctrl+Alt+Shift+Space".into(),
@@ -60,6 +67,13 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Adds a language to those the user speaks.
+    pub fn speaks(&mut self, language: &str) {
+        if !self.languages.iter().any(|l| l == language) {
+            self.languages.push(language.into());
+        }
+    }
+
     /// Push to talk, hands-free, paste last and copy last.
     pub fn shortcuts(&self) -> [&str; 4] {
         [&self.hold_shortcut, &self.toggle_shortcut, &self.paste_shortcut, &self.copy_shortcut]
@@ -120,7 +134,13 @@ impl Store {
             return Settings::default();
         };
         let old = saved.get("version").is_none();
+        let unlisted = saved.get("languages").is_none();
         let mut settings: Settings = serde_json::from_value(saved).unwrap_or_default();
+        // From before there was a list: the language in use, and English.
+        if unlisted {
+            settings.languages = vec![settings.language.clone()];
+            settings.speaks("en");
+        }
         // The old default moves to the new one, once. A shortcut the user chose stays.
         if old && settings.hold_shortcut == OLD_HOLD {
             settings.hold_shortcut = hold::DEFAULT.into();
@@ -344,6 +364,21 @@ mod tests {
         fs::write(s.dir.join("settings.json"), r#"{"language":"ru","cleanup":false}"#).unwrap();
         let settings = s.settings();
         assert!(settings.live_typing && settings.language == "ru" && !settings.cleanup);
+    }
+
+    #[test]
+    fn settings_saved_before_auto_detect_list_the_language_in_use_and_english() {
+        let s = store("old-languages");
+        let file = s.dir.join("settings.json");
+        fs::write(&file, r#"{"version":1,"language":"hi"}"#).unwrap();
+        let settings = s.settings();
+        assert_eq!((settings.languages.as_slice(), settings.auto_language), (&["hi".into(), "en".into()][..], false));
+        fs::write(&file, r#"{"version":1}"#).unwrap();
+        assert_eq!(s.settings().languages, ["en"]);
+        // a list the user made stays, also without English
+        let mine = Settings { language: "fr".into(), languages: vec!["fr".into(), "de".into()], ..Default::default() };
+        s.save_settings(&mine).unwrap();
+        assert_eq!(s.settings(), mine);
     }
 
     #[test]
