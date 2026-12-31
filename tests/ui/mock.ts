@@ -1,13 +1,14 @@
 /** A pretend Rust backend for the interface tests. It is loaded only by `vite --mode ui-test`. */
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
-import type { BarState, Downloads, Entry, Pack, Settings, Snippet, Word } from "../../src/api";
+import type { BarState, Downloads, Entry, Note, Pack, Settings, Snippet, Word } from "../../src/api";
 
 export type Backend = {
   settings: Settings;
   entries: Entry[];
   words: Word[];
   snippets: Snippet[];
+  notes: Note[];
   packs: Pack[];
   downloads: Downloads;
   devices: string[];
@@ -23,6 +24,8 @@ type Mock = {
   calls: { cmd: string; args: unknown }[];
   /** Commands that should fail, with the sentence they fail with. */
   fail: Record<string, string>;
+  /** Commands that answer only after this many milliseconds. */
+  slow: Record<string, number>;
   state: Backend;
   emit: typeof emit;
   /** A running download gets this far. Without a file, every one. */
@@ -67,6 +70,7 @@ const state: Backend = {
   entries: [],
   words: [],
   snippets: [],
+  notes: [],
   packs: [
     { file: "en.gz", name: "English", langs: ["en"], bytes: 33_000_000, installed: true, bundled: true, damaged: false },
     { file: "fr-de.gz", name: "French, German", langs: ["fr", "de"], bytes: 32_000_000, installed: false, bundled: false, damaged: false },
@@ -94,6 +98,7 @@ async function setLanguage(language: string) {
 window.mock = {
   calls: [],
   fail: {},
+  slow: {},
   state,
   emit,
   setLanguage,
@@ -128,6 +133,8 @@ type Args = {
   file: string;
   language: string;
   spoken: boolean;
+  text: string;
+  focused: boolean;
 };
 
 const nextId = (items: { id: number }[]) => Math.max(0, ...items.map((i) => i.id)) + 1;
@@ -220,6 +227,21 @@ async function answer(cmd: string, args: Args): Promise<unknown> {
     case "delete_snippet":
       state.snippets = state.snippets.filter((s) => s.id !== args.id);
       return;
+    case "notes":
+      return [...state.notes].sort((a, b) => b.updated - a.updated || b.id - a.id);
+    case "save_note": {
+      if (!args.id && !args.text.trim()) throw "There is nothing to save yet";
+      const old = state.notes.find((n) => n.id === args.id);
+      if (args.id && !old) throw "This note has been deleted. Copy the text into a new note.";
+      const now = Date.now();
+      const note = { id: args.id || nextId(state.notes), created: old?.created ?? now, updated: now, text: args.text };
+      state.notes = [note, ...state.notes.filter((n) => n.id !== note.id)];
+      return { ...note };
+    }
+    case "delete_note":
+      state.notes = state.notes.filter((n) => n.id !== args.id);
+      return;
+    case "scratchpad_focus":
     case "copy":
     case "dictate":
     case "fit_bar":
@@ -238,6 +260,8 @@ mockIPC(
     window.mock.calls.push({ cmd, args });
     const failure = window.mock.fail[cmd];
     if (failure) return Promise.reject(failure);
+    const wait = window.mock.slow[cmd];
+    if (wait) return new Promise((done) => setTimeout(done, wait)).then(() => answer(cmd, args as Args));
     return answer(cmd, args as Args);
   },
   { shouldMockEvents: true },

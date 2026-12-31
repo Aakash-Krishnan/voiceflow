@@ -174,6 +174,7 @@ fn pointer_outside(app: &AppHandle) -> bool {
 pub fn end_list(app: &AppHandle) {
     let state = app.state::<App>();
     let Some(list) = state.bar.lock().unwrap().list.take() else { return };
+    platform::done_with_keyboard();
     let Some(bar) = app.get_webview_window("bar") else { return };
     let _ = bar.emit("close-list", ());
     let has_it = platform::has_keyboard();

@@ -27,6 +27,8 @@ export type Settings = {
 export type Entry = { id: number; created: number; text: string; language: string; seconds: number; has_audio: boolean };
 export type Word = { id: number; word: string; heard: string | null };
 export type Snippet = { id: number; trigger: string; body: string };
+/** A note in the scratchpad. `created` and `updated` are Unix time in milliseconds. */
+export type Note = { id: number; created: number; updated: number; text: string };
 /** A speech model. `installed` is false for a damaged one too. */
 export type Pack = { file: string; name: string; langs: string[]; bytes: number; installed: boolean; bundled: boolean; damaged: boolean };
 /** A model being downloaded, or one that failed to (`error`). `language` is the one that was asked for. */
@@ -94,6 +96,13 @@ export const api = {
   snippets: () => invoke<Snippet[]>("snippets"),
   saveSnippet: (snippet: Snippet) => invoke<void>("save_snippet", { snippet }),
   deleteSnippet: (id: number) => invoke<void>("delete_snippet", { id }),
+  /** The newest change first. */
+  notes: () => invoke<Note[]>("notes"),
+  /** An id of 0 adds a new one, which must have some text. */
+  saveNote: (id: number, text: string) => invoke<Note>("save_note", { id, text }),
+  deleteNote: (id: number) => invoke<void>("delete_note", { id }),
+  /** Says whether the scratchpad's text area has the focus: only then can dictated text go into our own window. */
+  scratchpadFocus: (focused: boolean) => invoke<void>("scratchpad_focus", { focused }),
   /** The Flow Bar's window, in screen pixels. */
   fitBar: (width: number, height: number) => invoke<void>("fit_bar", { width, height }),
   /** Says the Flow Bar's page has loaded. Later changes come as "bar" events. */

@@ -134,7 +134,7 @@ On Windows, VoiceFlow looks at what has the keyboard while you dictate, and the 
 | What has the keyboard | While you speak | When you finish |
 | --- | --- | --- |
 | A text box | Your words are typed into it. The bar is small: cancel, waveform, time, finish | "Done" |
-| No text box (the desktop, a web page, a button, an app running as administrator, VoiceFlow's own window) | The bar shows the words; nothing is typed | All of it is copied: "Copied. Click a text box and press Ctrl+V." It stays on the clipboard |
+| No text box (the desktop, a web page, a button, an app running as administrator, VoiceFlow's own window, other than the scratchpad) | The bar shows the words; nothing is typed | All of it is copied: "Copied. Click a text box and press Ctrl+V." It stays on the clipboard |
 | It can't tell (such as a spreadsheet cell, or an app that doesn't say) | Typed as usual, and the bar shows the words too | "Done", with a **Copy** button for 4 seconds in case they didn't appear |
 | A password box | Nothing is typed or shown | Typed in, never copied. Nothing is kept in History and no recording is saved |
 
@@ -167,6 +167,16 @@ latest".
 - A snippet with several lines is pasted rather than typed, so that a line break never sends a chat message. In a
   password box line breaks become spaces.
 - Cancelling keeps what was already typed. Nothing is added to History or the clipboard.
+
+## Scratchpad
+
+The Scratchpad tab holds plain-text notes, for when you don't want to write into another app. Click in a note and type,
+or dictate as anywhere else: push to talk, hands-free, the pill and "Paste last" all work there. Text goes into
+VoiceFlow only while the note's text has the focus, never into its search box or settings. History keeps each dictation
+as usual.
+
+Notes are saved by themselves, shortly after you stop typing and when you leave the note or the window. If saving fails,
+the page says so and keeps your text while VoiceFlow runs. "Delete all" in Settings deletes history, not notes.
 
 ## Smart formatting
 
@@ -245,7 +255,7 @@ This makes an installer (NSIS on Windows, a disk image on macOS 13.3 or newer). 
 - Audio and text stay on your computer. There are no accounts, analytics or remote fonts.
 - VoiceFlow goes online only to download a language you choose, from tinyasr's repository on GitHub. The file is
   checked against its SHA-256. English, Russian and Ukrainian are included.
-- History, the dictionary, snippets and settings are kept in the app's local data folder
+- History, the dictionary, snippets, notes and settings are kept in the app's local data folder
   (`%LOCALAPPDATA%\app.voiceflow.local` on Windows). Recordings are deleted after 14 days; turn them off in Settings
   if you don't want them at all.
 - Text typed while you speak does not touch the clipboard. Text inserted when you finish is pasted through it. On

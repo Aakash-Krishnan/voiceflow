@@ -174,4 +174,15 @@ export function dayLabel(time: number, now = Date.now()): string {
   return new Date(time).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
 }
 
+/** A note's title: its first line that says something. */
+export const noteTitle = (text: string) => /\S.*/.exec(text)?.[0].trimEnd() ?? "New note";
+
+/** "Today", or a date short enough for a narrow list. */
+export function shortDate(time: number, now = Date.now()): string {
+  const date = new Date(time);
+  if (date.toDateString() === new Date(now).toDateString()) return "Today";
+  const year = date.getFullYear() === new Date(now).getFullYear() ? undefined : "numeric";
+  return date.toLocaleDateString(undefined, { day: "numeric", month: "short", year });
+}
+
 export const megabytes = (bytes: number) => `${Math.round(bytes / 1e6)} MB`;

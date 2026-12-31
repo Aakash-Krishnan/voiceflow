@@ -57,7 +57,8 @@ impl Probe {
         Self { automation, elevated }
     }
 
-    /// Whether what has the keyboard in `window` takes text. `own_is_target`: a test types into our own window.
+    /// Whether what has the keyboard in `window` takes text. `own_is_target`: text may go into our own window, which is
+    /// so in the scratchpad, or in a test.
     pub fn read(&mut self, window: usize, own_is_target: bool) -> Text {
         #[cfg(debug_assertions)]
         let began = std::time::Instant::now();
@@ -66,13 +67,13 @@ impl Probe {
         // SAFETY: a window that has gone is reported by the call; the pointer is valid for it.
         let thread = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process)) };
         let own = process == std::process::id();
-        // Nothing is ever typed into our own window.
+        // Otherwise nothing is typed into our own window.
         if own && !own_is_target {
             return Text::No;
         }
         let (app, out_of_reach) = look_at(process);
         let window_class = class_of(hwnd);
-        // A test treats our own page as one in a browser.
+        // Our own page is one in a browser.
         let browser = own || focus::is_browser(&app);
         let chromium = browser || window_class.starts_with("Chrome_WidgetWin");
         let facts = Facts {

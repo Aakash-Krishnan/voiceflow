@@ -1,4 +1,4 @@
-//! Everything kept on disk: settings, history, recordings, dictionary and snippets.
+//! Everything kept on disk: settings, history, recordings, dictionary, snippets and notes.
 use crate::{
     hold,
     spot::Place,
@@ -104,6 +104,16 @@ pub struct Entry {
     pub has_audio: bool,
 }
 
+/// A note in the scratchpad.
+#[derive(Clone, Debug, Serialize)]
+pub struct Note {
+    pub id: i64,
+    /// Unix time in milliseconds, as is `updated`.
+    pub created: i64,
+    pub updated: i64,
+    pub text: String,
+}
+
 pub struct Store {
     db: Mutex<Connection>,
     dir: PathBuf,
@@ -125,6 +135,12 @@ fn entry(r: &rusqlite::Row) -> Sql<Entry> {
 }
 const ENTRY: &str = "SELECT id, created, text, language, seconds, has_audio FROM history";
 
+const NOTE: &str = "id, created, updated, text";
+
+fn note(r: &rusqlite::Row) -> Sql<Note> {
+    Ok(Note { id: r.get(0)?, created: r.get(1)?, updated: r.get(2)?, text: r.get(3)? })
+}
+
 impl Store {
     pub fn open(dir: &Path) -> Result<Self, String> {
         fs::create_dir_all(dir.join("audio")).map_err(|e| e.to_string())?;
@@ -135,7 +151,10 @@ impl Store {
                id INTEGER PRIMARY KEY AUTOINCREMENT, created INTEGER NOT NULL, text TEXT NOT NULL,
                language TEXT NOT NULL, seconds REAL NOT NULL, has_audio INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS words (id INTEGER PRIMARY KEY, word TEXT NOT NULL, heard TEXT);
-             CREATE TABLE IF NOT EXISTS snippets (id INTEGER PRIMARY KEY, trigger TEXT NOT NULL, body TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS snippets (id INTEGER PRIMARY KEY, trigger TEXT NOT NULL, body TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS notes (
+               id INTEGER PRIMARY KEY AUTOINCREMENT, created INTEGER NOT NULL, updated INTEGER NOT NULL,
+               text TEXT NOT NULL);",
         )
         .map_err(|e| e.to_string())?;
         Ok(Self { db: Mutex::new(db), dir: dir.to_path_buf() })
@@ -308,6 +327,28 @@ impl Store {
     pub fn delete_snippet(&self, id: i64) -> Sql<()> {
         self.db.lock().unwrap().execute("DELETE FROM snippets WHERE id = ?", [id]).map(|_| ())
     }
+
+    /// The newest change first.
+    pub fn notes(&self) -> Sql<Vec<Note>> {
+        let db = self.db.lock().unwrap();
+        let mut q = db.prepare(&format!("SELECT {NOTE} FROM notes ORDER BY updated DESC, id DESC"))?;
+        q.query_map([], note)?.collect()
+    }
+
+    /// An id of 0 adds a new one. None if the note is no longer there.
+    pub fn save_note(&self, id: i64, text: &str) -> Sql<Option<Note>> {
+        let (db, now) = (self.db.lock().unwrap(), now());
+        if id == 0 {
+            let add = format!("INSERT INTO notes (created, updated, text) VALUES (?, ?, ?) RETURNING {NOTE}");
+            return db.query_row(&add, params![now, now, text], note).map(Some);
+        }
+        let change = format!("UPDATE notes SET updated = ?, text = ? WHERE id = ? RETURNING {NOTE}");
+        db.query_row(&change, params![now, text, id], note).optional()
+    }
+
+    pub fn delete_note(&self, id: i64) -> Sql<()> {
+        self.db.lock().unwrap().execute("DELETE FROM notes WHERE id = ?", [id]).map(|_| ())
+    }
 }
 
 #[cfg(test)]
@@ -432,6 +473,47 @@ mod tests {
         // a damaged file means the usual place
         fs::write(s.dir.join("bar.json"), "{").unwrap();
         assert_eq!(s.bar_place(), Place::default());
+    }
+
+    #[test]
+    fn notes_are_added_changed_listed_newest_change_first_and_deleted() {
+        let s = store("notes");
+        let first = s.save_note(0, "Shopping\nmilk").unwrap().unwrap();
+        let second = s.save_note(0, "Ideas").unwrap().unwrap();
+        let ids = |s: &Store| s.notes().unwrap().iter().map(|n| n.id).collect::<Vec<_>>();
+        assert_eq!(ids(&s), [second.id, first.id]);
+        s.db.lock().unwrap().execute("UPDATE notes SET created = 1, updated = 1", []).unwrap();
+        let changed = s.save_note(first.id, "Shopping\neggs").unwrap().unwrap();
+        assert!(changed.created == 1 && changed.updated > 1 && changed.text == "Shopping\neggs");
+        assert_eq!(ids(&s), [first.id, second.id]);
+        s.delete_note(first.id).unwrap();
+        assert_eq!(ids(&s), [second.id]);
+        // a late save doesn't bring a deleted note back, and a new one never takes its id
+        assert!(s.save_note(first.id, "again").unwrap().is_none());
+        assert!(s.save_note(0, "third").unwrap().unwrap().id > second.id);
+    }
+
+    #[test]
+    fn a_database_from_before_notes_gets_the_table_and_keeps_the_rest() {
+        let s = store("notes-old");
+        s.add_history("kept", "en", 1.0, None).unwrap();
+        s.db.lock().unwrap().execute("DROP TABLE notes", []).unwrap();
+        let dir = s.dir.clone();
+        drop(s);
+        let s = Store::open(&dir).unwrap();
+        assert!(s.notes().unwrap().is_empty());
+        s.save_note(0, "new").unwrap();
+        assert_eq!(s.last_text().unwrap(), "kept");
+    }
+
+    #[test]
+    fn clearing_history_leaves_the_notes() {
+        let s = store("notes-clear");
+        s.add_history("said", "en", 1.0, None).unwrap();
+        s.save_note(0, "written").unwrap();
+        s.clear_history().unwrap();
+        assert!(s.history("", None).unwrap().is_empty());
+        assert_eq!(s.notes().unwrap()[0].text, "written");
     }
 
     #[test]
