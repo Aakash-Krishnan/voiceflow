@@ -1,7 +1,7 @@
 /** A pretend Rust backend for the interface tests. It is loaded only by `vite --mode ui-test`. */
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
-import type { BarState, Downloads, Entry, Note, Pack, Settings, Snippet, Word } from "../../src/api";
+import type { BarState, Downloads, Entry, Note, Pack, Settings, Snippet, Statistics, Word } from "../../src/api";
 
 export type Backend = {
   settings: Settings;
@@ -135,12 +135,32 @@ type Args = {
   spoken: boolean;
   text: string;
   focused: boolean;
+  days: number[];
 };
 
 const nextId = (items: { id: number }[]) => Math.max(0, ...items.map((i) => i.id)) + 1;
 
 function save<T extends { id: number }>(items: T[], item: T): T[] {
   return item.id ? items.map((i) => (i.id === item.id ? item : i)) : [{ ...item, id: nextId(items) }, ...items];
+}
+
+/** A simple stand-in: the counting proper is Rust's, and tested there. */
+function statistics(days: number[]): Statistics {
+  const words = (e: Entry) => e.text.split(/\s+/).filter(Boolean).length;
+  const on = (i: number) => state.entries.filter((e) => e.created >= days[i] && !(e.created >= days[i + 1]));
+  const total = state.entries.reduce((sum, e) => sum + words(e), 0);
+  const seconds = state.entries.reduce((sum, e) => sum + e.seconds, 0);
+  let last = days.length - (on(days.length - 1).length ? 1 : 2);
+  let streak = 0;
+  while (last >= 0 && on(last--).length) streak++;
+  return {
+    words: total,
+    dictations: state.entries.length,
+    speed: seconds ? Math.round((total * 60) / seconds) : null,
+    streak,
+    saved_seconds: Math.max(0, total * 1.5 - seconds),
+    daily: days.slice(-14).map((_, i) => on(days.length - 14 + i).reduce((sum, e) => sum + words(e), 0)),
+  };
 }
 
 function barState(): BarState {
@@ -201,6 +221,8 @@ async function answer(cmd: string, args: Args): Promise<unknown> {
         .filter((e) => e.id < (args.before ?? Infinity) && e.text.toLowerCase().includes(args.query.trim().toLowerCase()))
         .sort((a, b) => b.id - a.id)
         .slice(0, 50);
+    case "statistics":
+      return statistics(args.days);
     case "delete_history":
       state.entries = state.entries.filter((e) => e.id !== args.id);
       return;

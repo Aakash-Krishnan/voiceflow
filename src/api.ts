@@ -25,6 +25,19 @@ export type Settings = {
   always_show_bar: boolean;
 };
 export type Entry = { id: number; created: number; text: string; language: string; seconds: number; has_audio: boolean };
+/** How VoiceFlow has been used, counted from the history. */
+export type Statistics = {
+  words: number;
+  dictations: number;
+  /** Words per minute, or null when there is nothing to go by. */
+  speed: number | null;
+  /** Days in a row with a dictation. */
+  streak: number;
+  /** Against typing at 40 words a minute. */
+  saved_seconds: number;
+  /** Words on each of the last 14 days, today last. */
+  daily: number[];
+};
 export type Word = { id: number; word: string; heard: string | null };
 export type Snippet = { id: number; trigger: string; body: string };
 /** A note in the scratchpad. `created` and `updated` are Unix time in milliseconds. */
@@ -87,6 +100,8 @@ export const api = {
   history: (query: string, before?: number) => invoke<Entry[]>("history", { query, before }),
   deleteHistory: (id: number) => invoke<void>("delete_history", { id }),
   clearHistory: () => invoke<void>("clear_history"),
+  /** `days` are the starts of the local days in Unix milliseconds, the oldest first and today's last. */
+  statistics: (days: number[]) => invoke<Statistics>("statistics", { days }),
   recording: (id: number) => invoke<ArrayBuffer>("recording", { id }),
   retry: (id: number) => invoke<Entry | null>("retry", { id }),
   copy: (text: string) => invoke<void>("copy", { text }),

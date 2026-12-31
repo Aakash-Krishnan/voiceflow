@@ -178,6 +178,18 @@ as usual.
 Notes are saved by themselves, shortly after you stop typing and when you leave the note or the window. If saving fails,
 the page says so and keeps your text while VoiceFlow runs. "Delete all" in Settings deletes history, not notes.
 
+## Statistics
+
+The Statistics tab shows the words you dictated today, this week (from Monday) and in total, the number of dictations,
+your speaking speed, the days in a row with a dictation, the time saved against typing at 40 words a minute, and a chart
+of the last 14 days. It is counted on your computer from History when you open the page: nothing extra is recorded, and
+deleting dictations lowers the numbers. Password box dictations are not in History, so they don't count.
+
+- Words are what stands between spaces; list markers don't count. In Chinese and Japanese each character counts as a
+  word, and in Thai, Lao, Khmer and Burmese about four characters do, so these numbers are rough.
+- Speaking speed is over the whole recording, pauses included. Dictations without a length, or faster than 400 words a
+  minute (such as a long snippet), are left out of the speed and the time saved.
+
 ## Smart formatting
 
 In English, VoiceFlow writes some things the way you mean them:

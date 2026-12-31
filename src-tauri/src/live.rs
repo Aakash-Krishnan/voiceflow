@@ -49,7 +49,7 @@ struct Token {
 }
 
 /// Chinese and Japanese characters, which are written without spaces.
-fn wide(c: char) -> bool {
+pub(crate) fn wide(c: char) -> bool {
     matches!(c, '\u{3000}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}')
 }
 

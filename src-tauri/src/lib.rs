@@ -13,6 +13,7 @@ mod platform;
 mod route;
 mod smart;
 mod spot;
+mod stats;
 mod store;
 mod text;
 
@@ -540,6 +541,17 @@ fn clear_history(app: State<App>) -> Reply {
     app.store.clear_history().map_err(text_of)
 }
 
+/// `days` are the starts of the local days, the oldest first and today's last.
+#[tauri::command(async)]
+fn statistics(app: State<App>, days: Vec<i64>) -> Reply<stats::Stats> {
+    let failed = "Couldn't count your dictations. Open this screen again to retry.";
+    if days.is_empty() || !days.is_sorted() {
+        return Err(failed.into());
+    }
+    let spoken = app.store.spoken().map_err(|_| failed)?;
+    Ok(stats::count(&spoken, &days))
+}
+
 #[tauri::command(async)]
 fn recording(app: State<App>, id: i64) -> Reply<Response> {
     std::fs::read(app.store.audio_path(id))
@@ -832,6 +844,7 @@ pub fn run() {
             history,
             delete_history,
             clear_history,
+            statistics,
             recording,
             retry,
             copy,
