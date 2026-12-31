@@ -103,6 +103,22 @@ export function searchLanguages<T extends { code: string; name: string; own: str
     .map(({ option }) => option);
 }
 
+/** The part of a code before "-" or "_": variants such as "ar-EG" and "ar" sound the same to auto-detect. */
+const base = (code: string) => code.split(/[-_]/)[0];
+
+/**
+ * The languages auto-detect can choose between: those the user speaks whose model is here, one of each that sounds
+ * different. It needs two.
+ */
+export function detectable(spoken: readonly string[], options: ReturnType<typeof languageOptions>): string[] {
+  const ready = spoken.filter((code) => options.some((o) => o.code === code && o.pack.installed));
+  return ready.filter((code, i) => ready.findIndex((other) => base(other) === base(code)) === i);
+}
+
+/** "Auto-detect (English, Hindi)", or what it lacks. */
+export const autoName = (candidates: readonly string[]) =>
+  `Auto-detect (${candidates.length < 2 ? "add another language first" : candidates.map(languageName).join(", ")})`;
+
 /** A few letters for a language, to fit on the pill. */
 export function shortCode(code: string): string {
   const own: Record<string, string> = {

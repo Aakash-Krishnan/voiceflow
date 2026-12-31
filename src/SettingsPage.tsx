@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { api, type Settings } from "./api";
 import type { useModels } from "./downloads";
-import { isMac, languageName, languageOptions, megabytes, modifierName, modifierShortcut, modifiersOnly, shortcutFrom } from "./format";
+import { autoName, detectable, isMac, languageName, languageOptions, megabytes, modifierName, modifierShortcut, modifiersOnly, shortcutFrom } from "./format";
 import { actions, Button, card, field, heading, Keys, note, Page, row, Toggle, useRun } from "./ui";
 
 type Models = ReturnType<typeof useModels>;
@@ -20,7 +20,7 @@ export function SettingsPage({ settings, onChange, models }: Props) {
   return (
     <Page title="Settings">
       <h2 className={heading}>Speech</h2>
-      <Languages language={settings.language} models={models} />
+      <Languages settings={settings} models={models} />
       <label className={row}>
         Microphone
         <select className={`${field} max-w-80`} value={settings.device} onChange={(e) => onChange({ device: e.target.value })}>
@@ -131,8 +131,12 @@ function Shortcut({ label, hint, value, onChange, modifiers }: ShortcutProps) {
   );
 }
 
-function Languages({ language, models: { packs, downloads } }: { language: string; models: Models }) {
+function Languages({ settings, models: { packs, downloads } }: { settings: Settings; models: Models }) {
+  const { language, auto_language: auto, languages: spoken } = settings;
   const run = useRun();
+  /** Auto-detect was asked for with one language only: the list below says what to do. */
+  const [wanting, setWanting] = useState(false);
+  const list = useRef<HTMLFieldSetElement>(null);
   /** A language picked whose model isn't here, before "Download" is pressed. */
   const [picked, setPicked] = useState<string | null>(null);
   const options = useMemo(() => languageOptions(packs ?? []), [packs]);
@@ -143,7 +147,15 @@ function Languages({ language, models: { packs, downloads } }: { language: strin
   const missing = !offered && chosen && !chosen.pack.installed && !(chosen.pack.file in downloads.packs) ? chosen : null;
   const download = (file: string, code: string) => void run(() => api.downloadPack(file, code));
 
+  const candidates = detectable(spoken, options);
   const choose = (code: string) => {
+    setWanting(false);
+    if (code === "auto") {
+      setPicked(null);
+      if (candidates.length >= 2) return void run(api.setAuto);
+      setWanting(true);
+      return list.current?.querySelector<HTMLInputElement>("input:not(:disabled)")?.focus();
+    }
     const option = options.find((o) => o.code === code);
     if (!option) return;
     setPicked(null);
@@ -160,9 +172,10 @@ function Languages({ language, models: { packs, downloads } }: { language: strin
       <label className={row}>
         <span>
           Language I speak
-          <small className={note}>Each dictation uses one language.</small>
+          <small className={note}>{auto ? "Found out at the start of each dictation, which uses one language." : "Each dictation uses one language."}</small>
         </span>
-        <select className={`${field} max-w-80`} value={offered?.code ?? downloads.wanted ?? language} onChange={(e) => choose(e.target.value)}>
+        <select className={`${field} max-w-80`} value={offered?.code ?? downloads.wanted ?? (auto ? "auto" : language)} onChange={(e) => choose(e.target.value)}>
+          <option value="auto">{autoName(candidates)}</option>
           {options.map(({ code, name, pack }) => (
             <option key={code} value={code}>
               {name}
@@ -171,6 +184,26 @@ function Languages({ language, models: { packs, downloads } }: { language: strin
           ))}
         </select>
       </label>
+      <fieldset ref={list} className={`${card} flex flex-wrap gap-x-4 gap-y-1`}>
+        <legend className="sr-only">Languages I speak</legend>
+        <span className="w-full" aria-hidden>
+          Languages I speak
+          <small className={note}>Auto-detect picks only from these.</small>
+        </span>
+        {wanting && candidates.length < 2 && (
+          <p className="w-full" role="alert">
+            Add another language you speak first: tick it here, or choose it above to download it.
+          </p>
+        )}
+        {options
+          .filter((o) => o.pack.installed)
+          .map(({ code, name }) => (
+            <label key={code} className="flex cursor-pointer items-center gap-1.5">
+              <input type="checkbox" className="accent-accent" checked={spoken.includes(code)} disabled={!auto && code === language} onChange={(e) => void run(() => api.setSpoken(code, e.target.checked))} />
+              {name}
+            </label>
+          ))}
+      </fieldset>
       {running.map(([file, d]) => {
         const name = packs?.find((p) => p.file === file)?.name ?? languageName(d.language);
         return d.error === null ? (
@@ -216,7 +249,7 @@ function Languages({ language, models: { packs, downloads } }: { language: strin
             {p.name}
             <small className={note}>Downloaded, {megabytes(p.bytes)}</small>
           </span>
-          <Button disabled={p.langs.includes(language)} onClick={() => void run(() => api.removePack(p.file))}>
+          <Button disabled={!auto && p.langs.includes(language)} onClick={() => void run(() => api.removePack(p.file))}>
             Remove
           </Button>
         </div>

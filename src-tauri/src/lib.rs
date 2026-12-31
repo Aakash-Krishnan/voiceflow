@@ -1,4 +1,5 @@
 mod audio;
+mod auto;
 mod bar;
 mod dictation;
 mod downloads;
@@ -15,12 +16,12 @@ mod text;
 
 use dictation::Cmd;
 use downloads::Downloads;
-use engine::{Dirs, Pack, Recognizer};
+use engine::{Dirs, Pack, Recognizer, Speech};
 use platform::Clipboard;
 use serde::Serialize;
 use std::{
     path::PathBuf,
-    sync::{Mutex, mpsc},
+    sync::{Mutex, atomic::AtomicBool, mpsc},
     time::{Duration, Instant},
 };
 use store::{Entry, Settings, Store};
@@ -49,6 +50,10 @@ pub struct App {
     downloads: Mutex<Downloads>,
     /// Held while settings are changed, so that two changes can't overwrite each other.
     writing: Mutex<()>,
+    /// The language auto-detect found last, until one is chosen by hand.
+    last: Mutex<Option<String>>,
+    /// The user has been told that auto-detect doesn't work.
+    warned: AtomicBool,
 }
 
 impl App {
@@ -59,10 +64,25 @@ impl App {
     fn installed(&self, pack: &Pack) -> bool {
         self.dirs.find(&pack.file).is_some() && !self.downloads.lock().unwrap().damaged(&pack.file)
     }
-    /// Whether the chosen language can be spoken.
+    /// Whether `language`'s model is here.
+    fn ready(&self, language: &str) -> bool {
+        engine::pack_for(language, |p| self.installed(p)).is_some_and(|p| self.installed(p))
+    }
+    /// Whether the models of the chosen language, and with auto-detect of all the languages spoken, are here.
     fn model_ready(&self) -> bool {
-        let language = self.settings().language;
-        engine::pack_for(&language, |p| self.installed(p)).is_some_and(|p| self.installed(p))
+        let settings = self.settings();
+        let spoken = settings.languages.iter().filter(|_| settings.auto_language);
+        std::iter::once(&settings.language).chain(spoken).all(|l| self.ready(l))
+    }
+    /// What the next recording may be in.
+    fn speech(&self) -> Speech {
+        let settings = self.settings();
+        let last = self.last.lock().unwrap().clone();
+        speech(&settings, last.as_deref().unwrap_or(&settings.language), |l| self.ready(l))
+    }
+    /// Loads what the next dictation is likely to need.
+    fn warm(&self) {
+        self.recognizer.warm(&self.speech());
     }
     fn send(&self, cmd: Cmd) {
         let _ = self.commands.lock().unwrap().send(cmd);
@@ -224,9 +244,79 @@ fn get_settings(app: State<App>) -> Settings {
     app.settings()
 }
 
-/// These settings with `language` as the one spoken.
-fn in_language(settings: Settings, language: &str) -> Settings {
-    Settings { language: language.into(), ..settings }
+/// With auto-detect, the languages to choose between; else, or with fewer than two, one.
+fn speech(settings: &Settings, last: &str, ready: impl Fn(&str) -> bool) -> Speech {
+    if settings.auto_language {
+        let mut candidates = auto::candidates(&settings.languages, last, &settings.language, ready);
+        match candidates.len() {
+            0 => {}
+            1 => return Speech::One(candidates.remove(0)),
+            _ => return Speech::Auto(candidates),
+        }
+    }
+    Speech::One(settings.language.clone())
+}
+
+/// There is something to tell apart.
+fn can_detect(settings: &Settings, ready: impl Fn(&str) -> bool) -> bool {
+    auto::candidates(&settings.languages, &settings.language, &settings.language, ready).len() >= 2
+}
+
+/// Chosen by hand: it is the one spoken from now on, and one the user speaks.
+fn chosen_by_hand(mut settings: Settings, language: &str) -> Settings {
+    settings.speaks(language);
+    Settings { language: language.into(), auto_language: false, ..settings }
+}
+
+/// A language's download has finished. With auto-detect on, it joins the languages spoken and auto-detect stays.
+fn downloaded(mut settings: Settings, language: &str) -> Settings {
+    if settings.auto_language {
+        settings.speaks(language);
+        settings
+    } else {
+        chosen_by_hand(settings, language)
+    }
+}
+
+/// Adds `language` to those the user speaks, or takes it off.
+fn with_spoken(mut settings: Settings, language: &str, spoken: bool, ready: impl Fn(&str) -> bool) -> Reply<Settings> {
+    if spoken {
+        settings.speaks(language);
+        return Ok(settings);
+    }
+    if settings.language == language && !settings.auto_language {
+        return Err("Choose another language first".into());
+    }
+    if settings.languages.iter().all(|l| l == language) {
+        return Err("Keep at least one language".into());
+    }
+    Ok(without(settings, |l| l == language, ready))
+}
+
+/// Takes languages off the list. The chosen one moves on if it was among them, and auto-detect goes off if there is
+/// nothing left to tell apart.
+fn without(mut settings: Settings, gone: impl Fn(&str) -> bool, ready: impl Fn(&str) -> bool) -> Settings {
+    settings.languages.retain(|l| !gone(l));
+    if settings.languages.is_empty() {
+        settings.languages.push("en".into());
+    }
+    if gone(&settings.language) {
+        let next = settings.languages.iter().find(|l| ready(l)).unwrap_or(&settings.languages[0]);
+        settings.language = next.clone();
+    }
+    settings.auto_language = settings.auto_language && can_detect(&settings, &ready);
+    settings
+}
+
+/// What the settings page saves, but for the choice of languages, which has its own commands: the page sends its whole
+/// copy, which must not undo a language chosen on the pill.
+fn keeping_speech(page: Settings, current: &Settings) -> Settings {
+    Settings {
+        language: current.language.clone(),
+        auto_language: current.auto_language,
+        languages: current.languages.clone(),
+        ..page
+    }
 }
 
 /// Whether `language` can be switched to: it is a known one and its model is here.
@@ -235,13 +325,12 @@ fn can_speak(language: &str, installed: impl Fn(&Pack) -> bool) -> Reply {
     installed(pack).then_some(()).ok_or("Download this language first".into())
 }
 
-/// Saves everything but the language, which only [`set_language`] changes: the settings page sends its whole copy,
-/// which must not undo a language chosen on the pill.
+/// Saves everything but the choice of languages.
 #[tauri::command(async)]
 fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Reply {
     let writing = app.writing.lock().unwrap();
     let old = app.settings();
-    let settings = in_language(settings, &old.language);
+    let settings = keeping_speech(settings, &old);
     let worked = register(&handle, &settings)?;
     let undo = |error: String| {
         let _ = register(&handle, &old);
@@ -257,20 +346,19 @@ fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Repl
     }
     app.store.save_settings(&settings).map_err(undo)?;
     *app.settings.lock().unwrap() = settings.clone();
-    app.recognizer.warm(settings.language.clone());
+    app.warm();
     let _ = handle.emit("settings", settings);
     drop(writing);
     bar::changed(&handle);
     Ok(())
 }
 
-/// Changes the language and nothing else. The caller holds `writing`.
-fn apply_language(handle: &AppHandle, language: &str) -> Reply {
+/// Saves a new choice of languages. The caller holds `writing`.
+fn apply_speech(handle: &AppHandle, settings: Settings) -> Reply {
     let app = handle.state::<App>();
-    let settings = in_language(app.settings(), language);
     app.store.save_settings(&settings)?;
     *app.settings.lock().unwrap() = settings.clone();
-    app.recognizer.warm(settings.language.clone());
+    app.warm();
     let _ = handle.emit("settings", settings);
     Ok(())
 }
@@ -289,8 +377,36 @@ fn downloads_changed<T>(handle: &AppHandle, change: impl FnOnce(&mut Downloads) 
 fn set_language(handle: AppHandle, app: State<App>, language: String) -> Reply {
     let writing = app.writing.lock().unwrap();
     can_speak(&language, |p| app.installed(p))?;
-    apply_language(&handle, &language)?;
+    *app.last.lock().unwrap() = None;
+    apply_speech(&handle, chosen_by_hand(app.settings(), &language))?;
     downloads_changed(&handle, Downloads::chosen);
+    drop(writing);
+    bar::changed(&handle);
+    Ok(())
+}
+
+/// Turns auto-detect on: each dictation finds out which of the user's languages it is in. A download still running
+/// adds its language when it is done.
+#[tauri::command(async)]
+fn set_auto(handle: AppHandle, app: State<App>) -> Reply {
+    let writing = app.writing.lock().unwrap();
+    let settings = Settings { auto_language: true, ..app.settings() };
+    if !can_detect(&settings, |l| app.ready(l)) {
+        return Err("Add another language you speak first".into());
+    }
+    apply_speech(&handle, settings)?;
+    drop(writing);
+    bar::changed(&handle);
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn set_spoken(handle: AppHandle, app: State<App>, language: String, spoken: bool) -> Reply {
+    let writing = app.writing.lock().unwrap();
+    if spoken {
+        can_speak(&language, |p| app.installed(p))?;
+    }
+    apply_speech(&handle, with_spoken(app.settings(), &language, spoken, |l| app.ready(l))?)?;
     drop(writing);
     bar::changed(&handle);
     Ok(())
@@ -370,25 +486,36 @@ fn download(handle: &AppHandle, pack: &'static Pack) {
         let _writing = app.writing.lock().unwrap();
         let wanted = downloads_changed(handle, |d| d.finish(&pack.file, result, &pack.langs));
         if let Some(language) = wanted
-            && let Err(e) = apply_language(handle, &language)
+            && let Err(e) = apply_speech(handle, downloaded(app.settings(), &language))
         {
             eprintln!("language: {e}");
         }
     }
     // The model of the chosen language may just have arrived again.
-    app.recognizer.warm(app.settings().language);
+    app.warm();
     bar::changed(handle);
 }
 
 #[tauri::command(async)]
 fn remove_pack(handle: AppHandle, app: State<App>, file: String) -> Reply {
-    let _writing = app.writing.lock().unwrap();
+    let writing = app.writing.lock().unwrap();
     let pack = engine::packs().iter().find(|p| p.file == file).ok_or("Unknown model")?;
-    if pack.langs.contains(&app.settings().language) {
+    let old = app.settings();
+    if !old.auto_language && pack.langs.contains(&old.language) {
         return Err("Choose another language first".into());
     }
     std::fs::remove_file(app.dirs.downloaded.join(&pack.file)).map_err(text_of)?;
     downloads_changed(&handle, |d| d.set_damaged(&pack.file, false));
+    // Its languages can't be spoken any more, unless another model that is here has them too.
+    let gone: Vec<&String> = pack.langs.iter().filter(|l| !app.ready(l)).collect();
+    let is_gone = |l: &str| gone.iter().any(|g| *g == l);
+    let settings = without(old.clone(), is_gone, |l| app.ready(l));
+    if settings != old {
+        app.last.lock().unwrap().take_if(|l| is_gone(l));
+        apply_speech(&handle, settings)?;
+        drop(writing);
+        bar::changed(&handle);
+    }
     Ok(())
 }
 
@@ -569,8 +696,10 @@ pub fn run() {
                 bar: Mutex::new(bar_window),
                 downloads: Mutex::default(),
                 writing: Mutex::default(),
+                last: Mutex::default(),
+                warned: AtomicBool::new(false),
             });
-            app.state::<App>().recognizer.warm(settings.language.clone());
+            app.state::<App>().warm();
             for keys in settings.shortcuts() {
                 if hold::modifiers_only(keys).is_none() {
                     let _ = handle.global_shortcut().register(keys);
@@ -638,6 +767,8 @@ pub fn run() {
             remove_pack,
             downloads,
             set_language,
+            set_auto,
+            set_spoken,
             history,
             delete_history,
             clear_history,
@@ -751,14 +882,56 @@ mod tests {
         }
     }
 
+    fn speaking(languages: &[&str]) -> Settings {
+        let languages = languages.iter().map(|l| l.to_string()).collect();
+        Settings { languages, ..Default::default() }
+    }
+
     #[test]
     fn choosing_a_language_changes_nothing_else_and_saving_settings_keeps_it() {
-        let current = Settings { language: "hi".into(), sounds: false, ..Default::default() };
-        assert_eq!(in_language(current.clone(), "fr"), Settings { language: "fr".into(), ..current.clone() });
-        // the settings page saves its whole copy, which may still have the language from before
-        let page = Settings { language: "en".into(), cleanup: false, ..Default::default() };
-        let saved = in_language(page, &current.language);
+        let current = Settings { language: "hi".into(), sounds: false, ..speaking(&["en", "hi"]) };
+        let chosen = chosen_by_hand(Settings { auto_language: true, ..current.clone() }, "fr");
+        assert_eq!((chosen.language.as_str(), chosen.auto_language, chosen.sounds), ("fr", false, false));
+        assert_eq!(chosen.languages, ["en", "hi", "fr"]);
+        // the settings page saves its whole copy, which may still have the languages from before
+        let page = Settings { cleanup: false, ..Default::default() };
+        let auto = Settings { auto_language: true, ..current };
+        let saved = keeping_speech(page, &auto);
         assert_eq!((saved.language.as_str(), saved.cleanup, saved.sounds), ("hi", false, true));
+        assert!(saved.auto_language && saved.languages == ["en", "hi"]);
+    }
+
+    #[test]
+    fn a_finished_download_selects_its_language_or_joins_those_spoken() {
+        let manual = downloaded(speaking(&["en"]), "hi");
+        assert_eq!((manual.language.as_str(), manual.auto_language), ("hi", false));
+        let auto = downloaded(Settings { auto_language: true, ..speaking(&["en", "ru"]) }, "hi");
+        assert_eq!((auto.language.as_str(), auto.auto_language), ("en", true));
+        assert_eq!(auto.languages, ["en", "ru", "hi"]);
+    }
+
+    #[test]
+    fn auto_detect_chooses_among_the_languages_spoken_that_are_ready() {
+        let auto = Settings { auto_language: true, ..speaking(&["en", "hi", "fr"]) };
+        let codes = |list: &[&str]| Speech::Auto(list.iter().map(|c| c.to_string()).collect());
+        assert_eq!(speech(&auto, "hi", |_| true), codes(&["hi", "en", "fr"]));
+        assert_eq!(speech(&auto, "hi", |l| l == "fr"), Speech::One("fr".into()));
+        assert_eq!(speech(&auto, "hi", |_| false), Speech::One("en".into())); // says what is missing
+        assert_eq!(speech(&speaking(&["en", "hi"]), "hi", |_| true), Speech::One("en".into()));
+    }
+
+    #[test]
+    fn taking_languages_off_the_list_keeps_the_choice_possible() {
+        let manual = speaking(&["en", "hi"]);
+        assert!(with_spoken(manual.clone(), "en", false, |_| true).unwrap_err().contains("another language"));
+        assert!(with_spoken(speaking(&["en"]), "en", false, |_| true).is_err());
+        let auto = Settings { auto_language: true, ..speaking(&["en", "hi", "fr"]) };
+        let two = with_spoken(auto, "en", false, |_| true).unwrap();
+        assert_eq!((two.language.as_str(), two.auto_language), ("hi", true));
+        let one = with_spoken(two, "fr", false, |_| true).unwrap();
+        assert_eq!((one.languages, one.auto_language), (vec!["hi".to_string()], false));
+        // the last model removed leaves English
+        assert_eq!(without(speaking(&["hi"]), |l| l == "hi", |_| true).languages, ["en"]);
     }
 
     #[test]

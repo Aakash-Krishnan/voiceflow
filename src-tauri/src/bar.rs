@@ -75,6 +75,10 @@ pub struct BarState {
     shortcut: String,
     /// The language to be spoken.
     language: String,
+    /// It is found out at each dictation, among `spoken`.
+    auto: bool,
+    /// The languages the user speaks.
+    spoken: Vec<String>,
     /// Why VoiceFlow can't be used as set up, in a few words.
     problem: Option<String>,
 }
@@ -86,7 +90,8 @@ pub fn state(app: &AppHandle) -> BarState {
     let problem = crate::problem(app).map(|p| p.short);
     let edge = state.bar.lock().unwrap().place.edge;
     let (pill, shortcut, language) = (settings.always_show_bar, settings.hold_shortcut, settings.language);
-    BarState { pill, edge, shortcut, language, problem }
+    let (auto, spoken) = (settings.auto_language, settings.languages);
+    BarState { pill, edge, shortcut, language, auto, spoken, problem }
 }
 
 /// Tells the page what changed and puts the window where it now belongs. Not on the main thread, as for [`state`].
