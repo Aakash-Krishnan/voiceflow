@@ -1,0 +1,25 @@
+# Started by hand from the Actions tab: macOS minutes count ten times on a private repository.
+name: macOS build
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - run: npm ci
+      - run: npm run build
+      - run: npm run check:rust
+      - run: npm run tauri build -- --bundles app
