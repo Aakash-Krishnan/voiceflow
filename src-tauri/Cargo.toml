@@ -2,6 +2,7 @@
 name = "voiceflow"
 version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
 description = "Free, local dictation for every app"
 
 [lib]
