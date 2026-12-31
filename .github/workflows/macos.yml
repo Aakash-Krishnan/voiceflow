@@ -1,7 +1,14 @@
-# Started by hand from the Actions tab: macOS minutes count ten times on a private repository.
+# Not required for merging yet: the macOS code was written without a Mac and has never been tried on one.
 name: macOS build
 
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main, staging]
+
+concurrency:
+  group: macos-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

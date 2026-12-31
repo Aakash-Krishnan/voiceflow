@@ -46,7 +46,8 @@ All code follows the `desktop-app-conventions` skill.
 - Open a pull request into `staging`. When `staging` has been tried and is ready to release, open one from `staging` into `main`.
 - The checks must pass before merging. Merge features into `staging` with a squash, and `staging` into `main` with a merge commit, so that the two stay in step.
 - Sky merges, or tells Claude to.
-- GitHub does not enforce this yet: branch rules need GitHub Pro or a public repository. A hook in `.githooks/` blocks direct pushes from a computer where `npm install` has run.
+- GitHub enforces this with a ruleset on each branch: no direct or forced pushes, no deleting, and both checks must pass. A hook in `.githooks/` refuses such a push earlier, on a computer where `npm install` has run.
+- The repository is public: never commit personal details, keys, recordings or dictated text.
 
 ## Commands
 
