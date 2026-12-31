@@ -81,6 +81,7 @@ pub fn set_bounds(window: &tauri::WebviewWindow, at: tauri::PhysicalPosition<i32
 /// The bar's window, once there is one. 0 where windows aren't told apart.
 static BAR: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(windows)]
 pub fn set_bar(window: usize) {
     BAR.store(window, Ordering::Release);
 }
