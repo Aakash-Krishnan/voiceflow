@@ -36,6 +36,7 @@ export function SettingsPage({ settings, onChange, models }: Props) {
       </label>
       <Toggle label="Type while I speak" note={typesWhileHeld ? "Otherwise the text is inserted when you finish." : "Hands-free only. Otherwise the text is inserted when you finish."} value={settings.live_typing} onChange={(live_typing) => onChange({ live_typing })} />
       <Toggle label="Clean up my words" note="Removes hesitations such as “um” and “uh” in English." value={settings.cleanup} onChange={(cleanup) => onChange({ cleanup })} />
+      <Toggle label="Smart formatting" note="Say “bullet point”, “new line” or “no, I meant Friday” and it is written that way. English only." value={settings.smart_format} onChange={(smart_format) => onChange({ smart_format })} />
 
       <h2 className={heading}>Shortcuts</h2>
       <Shortcut
