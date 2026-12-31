@@ -1,0 +1,185 @@
+# VoiceFlow
+
+A free dictation app for Windows and macOS. Hold a shortcut, speak, and cleaned-up text appears in the app you are
+using while you talk. Speech is recognized on your computer. "VoiceFlow" is a working name.
+
+Windows is the platform being developed on. macOS is **not tested** yet.
+
+## Shortcuts
+
+| Action | Default on Windows | Default on a Mac |
+| --- | --- | --- |
+| Push to talk (hold while you speak) | Ctrl+Shift | Fn (🌐) |
+| Hands-free | tap Ctrl+Shift twice, tap once to finish | tap Fn twice, tap once to finish |
+| Hands-free, another way (press to start, press again to finish) | Ctrl+Alt+Shift+Space | Ctrl+Option+Shift+Space |
+| Paste last dictation | Ctrl+Alt+Shift+V | Ctrl+Option+Shift+V |
+| Copy last dictation | Ctrl+Alt+Shift+C | Ctrl+Option+Shift+C |
+| Cancel a dictation, also while it says "Writing…" | Esc or ✕ | Esc or ✕ |
+
+All but Esc can be changed in Settings. Push to talk can be two or more modifiers alone (or Fn on a Mac), which also
+gives the double-tap, or an ordinary shortcut such as Ctrl+Shift+Space or F8, which doesn't. An ordinary shortcut needs
+Ctrl, Alt or the Windows/Command key, unless it is a function key.
+
+With modifiers alone:
+
+- It starts once the keys have been down, with no others, for a fifth of a second. A shorter press is a tap.
+- Pressing another key or a mouse button with them means you wanted another shortcut, such as Ctrl+Shift+T:
+  VoiceFlow does nothing, or silently drops the dictation that just began, and the key works as usual. Once text has
+  been typed, other keys are ignored.
+- Esc cancels, also while you hold the keys.
+- On Windows, this works through a low-level keyboard hook. It sees every key press, as it must, but looks only at
+  whether it is a modifier, Esc or something else. No key is recorded, kept or logged. It does not see keys pressed
+  in apps running as administrator, so use the hands-free shortcut there.
+- On a Mac (**not tested**) VoiceFlow needs the Accessibility permission for it, the same one pasting needs: System
+  Settings > Privacy & Security > Accessibility, then quit and reopen VoiceFlow. Set System Settings > Keyboard >
+  "Press 🌐 key to" to "Do Nothing", or macOS also opens the emoji picker or starts its own dictation.
+
+One dictation can be up to 20 minutes long. A cancelled dictation is not saved, and
+nothing more is inserted or copied. Starting a
+dictation stops a retry that is still running. If you still hold Ctrl, Alt, Shift or the Windows key two seconds
+after finishing, the text is left on the clipboard instead of being pasted.
+
+After pasting, VoiceFlow puts back what you had copied (but not when it copied the text for you to paste yourself): text (with its formatting), a picture or files. It can't put
+back other formats (such as spreadsheet cells or drawing shapes, which come back as plain or formatted text or a
+picture), attachments that aren't files on disk, or that files were cut rather than copied.
+
+## The pill
+
+A small pill stays on screen while VoiceFlow runs, also when it starts at sign-in, so you can see it is ready. Beside
+it (below it at the left or right of the screen) a small round button shows the language you speak, such as EN. Neither
+takes the keyboard from the app you are using, except while the list of languages is open.
+
+- Point at the pill for a microphone button, which starts a hands-free dictation, and a reminder of your push-to-talk
+  keys. Point at the language to see its name.
+- Drag either to the bottom, the left or the right of any screen; they snap to the middle of that side and stay there
+  after a restart. If that screen is gone, they come back on the main one.
+- The Flow Bar opens from the same side, on the screen the pointer is on, and goes back to the pill when it is done.
+- The pill turns red when VoiceFlow can't be used as set up, such as when a shortcut is taken; point at it for the
+  reason.
+- On Windows both hide while the app in front fills its screen (a video, a game, a slide show), and in presentation
+  mode. A full-screen app on a screen you are not working in doesn't hide them.
+
+Turn them off with "Always show the bar" in Settings: the Flow Bar then appears only while you dictate.
+
+### Choosing the language
+
+Click the language button for a list: first the languages that are ready, then all the others with the size of their
+download. Each dictation uses one language; English is the default and is included, with Russian and Ukrainian.
+
+- Type to search by the English name, the language's own name (such as Deutsch or हिन्दी) or its code; accents and
+  capitals don't matter. Up and Down move, Enter chooses, Esc clears the search and then closes the list.
+- While the list is open, what you type goes to the search box. When it closes, the keyboard goes back to the app you
+  were in. Clicking anywhere else closes it, and so does starting a dictation, whose text goes to that app. If Windows
+  doesn't let VoiceFlow take the keyboard, the list still works with the mouse.
+- Click a ready language to switch at once.
+- Click another to download its speech model (about 30 to 40 MB, once). Several languages can share one model. You can
+  close the list and keep dictating in the current language: a ring around the language button shows how far the
+  download is, and VoiceFlow switches when it is done, unless you have picked another language meanwhile. If it fails,
+  the button shows "!" and the list says why and offers to try again.
+- If the model of your language is missing or damaged, the button shows "!", the pill turns red and offers to download
+  it again.
+
+The same choice is in Settings, and the two stay in step.
+
+## Text while you speak
+
+On Windows, VoiceFlow looks at what has the keyboard while you dictate, and the Flow Bar follows:
+
+| What has the keyboard | While you speak | When you finish |
+| --- | --- | --- |
+| A text box | Your words are typed into it. The bar is small: cancel, waveform, time, finish | "Done" |
+| No text box (the desktop, a web page, a button, an app running as administrator, VoiceFlow's own window) | The bar shows the words; nothing is typed | All of it is copied: "Copied. Click a text box and press Ctrl+V." It stays on the clipboard |
+| It can't tell (such as a spreadsheet cell, or an app that doesn't say) | Typed as usual, and the bar shows the words too | "Done", with a **Copy** button for 4 seconds in case they didn't appear |
+| A password box | Nothing is typed or shown | Typed in, never copied. Nothing is kept in History and no recording is saved |
+
+- Click a text box during a dictation that began without one, also in another app, and everything said so far goes into
+  it, followed by the rest.
+- Once a dictation has had a text box, or typed anything, it stays with that window. Go elsewhere and typing waits and
+  the bar shows the words; come back and it adds what is missing. A text box in another window doesn't get them, so
+  nothing is written twice. If you finish elsewhere, what is missing is copied.
+- A change takes about half a second to be noticed. A password box counts for the rest of that dictation.
+- To find out, VoiceFlow asks Windows (UI Automation and the text cursor) what kind of control has the keyboard: its
+  type, class name, and whether it is read-only or a password box. It never reads the text in it or its name, and asks
+  only while you dictate. Asking makes Chromium-based apps switch their accessibility support on.
+- On a Mac this is not done yet: it always types and shows the words, and offers **Copy**.
+
+The words are typed a few words behind your voice: the last ones wait until the recognizer is sure of them. This works
+hands-free, while you hold modifiers alone on Windows, and with Fn on a Mac. On Windows, VoiceFlow first tells the
+system that the keys you hold are up, so that typing doesn't trigger shortcuts. A push-to-talk shortcut with modifiers
+and a main key, such as Ctrl+Shift+Space, inserts the words when you let go, and so do modifiers other than Fn on a Mac;
+the bar then always shows them. Turn typing off with "Type while I speak" in Settings.
+
+In the dimmed part of the bar's words, the recognizer may still change its mind. The bar grows to five lines, then
+scrolls: it follows the newest words until you scroll up, and again once you are back at the bottom or press "Jump to
+latest".
+
+- Typing also waits while you hold Ctrl, Alt, Shift or the Windows key (other than for push to talk, as above).
+- With push to talk, clicking a text box in the first second or two, before any word has settled, still counts as
+  another shortcut and drops the dictation.
+- VoiceFlow never deletes or changes what it has typed, since you may have moved the cursor. If it later hears a word
+  differently, the word already typed stays, so what was typed can differ a little from what History keeps.
+- A snippet with several lines is pasted rather than typed, so that a line break never sends a chat message. In a
+  password box line breaks become spaces.
+- Cancelling keeps what was already typed. Nothing is added to History or the clipboard.
+
+## Run it
+
+You need Node.js 24, Rust (1.101 or newer) with `rustfmt` and `clippy`, and Tauri's
+[system requirements](https://tauri.app/start/prerequisites/) (on Windows: the MSVC build tools and WebView2).
+
+```sh
+npm install
+npm run tauri dev
+```
+
+The first build takes several minutes. In a debug build, `VOICEFLOW_TEST_WAV=<file>` replaces the microphone with a
+16 kHz mono WAV file.
+
+## Test
+
+| Command | Does |
+| --- | --- |
+| `npm run check` | Everything below |
+| `npm run typecheck` | Checks TypeScript |
+| `npm run lint` | Lints the frontend |
+| `npm test` | Runs the Vitest tests |
+| `npm run test:ui` | Runs the Playwright tests against a mocked backend |
+| `npm run check:rust` | Rust formatting, Clippy and tests |
+
+The interface tests use the Chromium named in `PLAYWRIGHT_CHROMIUM`, else Microsoft Edge on Windows, else
+Playwright's own browser (`npx playwright install chromium`).
+
+To measure recognition speed on your own 16 kHz WAV files:
+
+```sh
+cd src-tauri
+VOICEFLOW_BENCH=<folder> cargo test --release -- --ignored --nocapture
+```
+
+## Build
+
+```sh
+npm run tauri build
+```
+
+This makes an installer (NSIS on Windows, a disk image on macOS 13.3 or newer). The installer is not signed.
+
+## Privacy
+
+- Audio and text stay on your computer. There are no accounts, analytics or remote fonts.
+- VoiceFlow goes online only to download a language you choose, from tinyasr's repository on GitHub. The file is
+  checked against its SHA-256. English, Russian and Ukrainian are included.
+- History, the dictionary, snippets and settings are kept in the app's local data folder
+  (`%LOCALAPPDATA%\app.voiceflow.local` on Windows). Recordings are deleted after 14 days; turn them off in Settings
+  if you don't want them at all.
+- Text typed while you speak does not touch the clipboard. Text inserted when you finish is pasted through it. On
+  Windows it is kept out of clipboard sync, but it can still appear in your local clipboard history (Win+V). On a Mac, Universal Clipboard may share it with your other Apple devices.
+
+## Credits and licences
+
+- [tinyasr](https://github.com/dkaraush/tinyasr) does the speech recognition. The code and models are under the
+  Apache License 2.0; a copy is in [`vendor/tinyasr/LICENSE`](vendor/tinyasr/LICENSE). Its authors state that the
+  models were trained primarily on [YODAS v3](https://huggingface.co/datasets/espnet/yodas3) (ESPnet,
+  [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)), a corpus of Creative Commons-licensed YouTube audio;
+  see the dataset card for per-source attribution.
+- [Silero VAD](https://github.com/snakers4/silero-vad) finds the speech in a recording. MIT License.

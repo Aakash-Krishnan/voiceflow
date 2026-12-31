@@ -1,0 +1,155 @@
+use crate::spot::{self, Area};
+use arboard::SetExtWindows;
+use enigo::Key;
+use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow};
+use windows::Win32::{
+    Foundation::{HWND, RECT},
+    Media::Audio::{Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender},
+    System::{
+        Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
+        Threading::{AttachThreadInput, GetCurrentThreadId},
+    },
+    UI::{
+        Input::KeyboardAndMouse::{
+            GetAsyncKeyState, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
+        },
+        Shell::{QUNS_PRESENTATION_MODE, SHQueryUserNotificationState},
+        WindowsAndMessaging::{
+            GWL_STYLE, GetClassNameW, GetForegroundWindow, GetShellWindow, GetWindowLongW, GetWindowRect,
+            GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, SWP_NOACTIVATE, SWP_NOZORDER,
+            SetForegroundWindow, SetWindowPos, WS_CAPTION,
+        },
+    },
+};
+
+/// Keeps what VoiceFlow puts on the clipboard out of Windows' clipboard sync, which would send it off this computer.
+pub fn private_set(clipboard: &mut arboard::Clipboard) -> arboard::Set<'_> {
+    clipboard.set().exclude_from_cloud()
+}
+
+/// Ctrl+V, with V by its key code: a character would depend on the keyboard layout.
+pub fn paste_keys() -> (Key, Key) {
+    (Key::Control, Key::V)
+}
+
+pub fn modifiers_down() -> bool {
+    // SAFETY: no preconditions.
+    [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|k| unsafe { GetAsyncKeyState(k.0.into()) } < 0)
+}
+
+/// Whether a mouse button is down. Either of the two: the user may have swapped them.
+pub fn button_down() -> bool {
+    // SAFETY: no preconditions.
+    [VK_LBUTTON, VK_RBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(k.0.into()) } < 0)
+}
+
+/// Whether the app in front fills all of `screen`, such as a video or a game, or Windows is set to presenting. A
+/// maximized window is not full screen, even where a hidden taskbar lets it reach every edge.
+pub fn full_screen(screen: Area) -> bool {
+    // SAFETY: no preconditions.
+    if unsafe { SHQueryUserNotificationState() }.is_ok_and(|state| state == QUNS_PRESENTATION_MODE) {
+        return true;
+    }
+    let Some((window, false)) = front_window() else { return false };
+    let window = HWND(window as *mut _);
+    let mut rect = RECT::default();
+    let mut class = [0u16; 32];
+    // SAFETY: the handle may have gone meanwhile, which these calls report; the pointers are valid for each call.
+    let (shown, rect_read, maximized, length) = unsafe {
+        let shown = window != GetShellWindow() && IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool();
+        let rect_read = GetWindowRect(window, &mut rect).is_ok();
+        let captioned = GetWindowLongW(window, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0;
+        (shown, rect_read, captioned && IsZoomed(window).as_bool(), GetClassNameW(window, &mut class))
+    };
+    // The desktop fills the screen too.
+    let desktop = matches!(String::from_utf16_lossy(&class[..length.max(0) as usize]).as_str(), "Progman" | "WorkerW");
+    let area = Area { x: rect.left, y: rect.top, width: rect.right - rect.left, height: rect.bottom - rect.top };
+    shown && rect_read && !maximized && !desktop && spot::covers(area, screen)
+}
+
+/// Moves and resizes a window of ours in one step, so that it is never drawn half done, and without giving it the
+/// keyboard. `size` is that of its content.
+pub fn set_bounds(window: &WebviewWindow, at: PhysicalPosition<i32>, size: PhysicalSize<u32>) {
+    let (Ok(handle), Ok(outer), Ok(inner)) = (window.hwnd(), window.outer_size(), window.inner_size()) else { return };
+    let width = size.width + outer.width.saturating_sub(inner.width);
+    let height = size.height + outer.height.saturating_sub(inner.height);
+    let flags = SWP_NOACTIVATE | SWP_NOZORDER;
+    // SAFETY: the handle is that of a window that is alive.
+    let _ = unsafe { SetWindowPos(HWND(handle.0), None, at.x, at.y, width as i32, height as i32, flags) };
+}
+
+/// Brings the bar's window to the front, so that it can be typed in. Windows may refuse.
+pub fn take_keyboard(bar: usize) -> bool {
+    set_foreground(bar)
+}
+
+/// Gives the keyboard back to a window that had it.
+pub fn give_keyboard(window: usize) {
+    set_foreground(window);
+}
+
+pub fn has_keyboard(bar: usize) -> bool {
+    front_window().is_some_and(|(window, _)| window == bar)
+}
+
+pub fn window_exists(window: usize) -> bool {
+    // SAFETY: any value is allowed; one that is no window is reported.
+    unsafe { IsWindow(Some(HWND(window as *mut _))) }.as_bool()
+}
+
+/// Puts a window in front. Windows allows that to the app that has the keyboard or got the last input. A click on the
+/// bar goes to the web view's own process, so when refused this asks again while sharing the input of the thread in
+/// front. No key is pressed for it.
+fn set_foreground(window: usize) -> bool {
+    let window = HWND(window as *mut _);
+    // SAFETY: a handle that is gone is reported by these calls; the input is detached again before returning.
+    unsafe {
+        if SetForegroundWindow(window).as_bool() && GetForegroundWindow() == window {
+            return true;
+        }
+        let (own, front) = (GetCurrentThreadId(), GetWindowThreadProcessId(GetForegroundWindow(), None));
+        if front != 0 && front != own && AttachThreadInput(own, front, true).as_bool() {
+            let _ = SetForegroundWindow(window);
+            let _ = AttachThreadInput(own, front, false);
+        }
+        GetForegroundWindow() == window
+    }
+}
+
+/// The window in front, and whether it is ours.
+pub fn front_window() -> Option<(usize, bool)> {
+    // SAFETY: no preconditions; the process id pointer is valid for the call.
+    unsafe {
+        let window = GetForegroundWindow();
+        let mut process = 0;
+        GetWindowThreadProcessId(window, Some(&mut process));
+        (!window.is_invalid()).then_some((window.0 as usize, process == std::process::id()))
+    }
+}
+
+pub struct Mute(IAudioEndpointVolume);
+
+impl Mute {
+    /// None if the sound was already muted or can't be controlled.
+    pub fn new() -> Option<Self> {
+        // SAFETY: COM is initialized on this thread first; it stays initialized for the thread's life.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let speakers = devices.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+            let volume: IAudioEndpointVolume = speakers.Activate(CLSCTX_ALL, None).ok()?;
+            if volume.GetMute().ok()?.as_bool() {
+                return None;
+            }
+            volume.SetMute(true, std::ptr::null()).ok()?;
+            Some(Self(volume))
+        }
+    }
+}
+
+impl Drop for Mute {
+    fn drop(&mut self) {
+        // SAFETY: the interface is alive.
+        let _ = unsafe { self.0.SetMute(false, std::ptr::null()) };
+    }
+}

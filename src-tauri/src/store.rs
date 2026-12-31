@@ -1,0 +1,381 @@
+//! Everything kept on disk: settings, history, recordings, dictionary and snippets.
+use crate::{
+    hold,
+    spot::Place,
+    text::{Snippet, Word},
+};
+use rusqlite::{Connection, OptionalExtension, Result as Sql, params};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const AUDIO_DAYS: i64 = 14;
+/// Written into the settings file. Files without it are from before push to talk could be modifiers only.
+const SETTINGS_VERSION: u32 = 1;
+const OLD_HOLD: &str = "Ctrl+Shift+Space";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub language: String,
+    /// Empty: the system's default microphone.
+    pub device: String,
+    pub hold_shortcut: String,
+    pub toggle_shortcut: String,
+    pub paste_shortcut: String,
+    pub copy_shortcut: String,
+    pub cleanup: bool,
+    pub sounds: bool,
+    pub mute_others: bool,
+    pub keep_audio: bool,
+    pub autostart: bool,
+    /// Insert text while the user is still speaking.
+    pub live_typing: bool,
+    /// Keep the resting pill on screen between dictations.
+    pub always_show_bar: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            language: "en".into(),
+            device: String::new(),
+            hold_shortcut: hold::DEFAULT.into(),
+            toggle_shortcut: "Ctrl+Alt+Shift+Space".into(),
+            paste_shortcut: "Ctrl+Alt+Shift+V".into(),
+            copy_shortcut: "Ctrl+Alt+Shift+C".into(),
+            cleanup: true,
+            sounds: true,
+            mute_others: true,
+            keep_audio: true,
+            autostart: false,
+            live_typing: true,
+            always_show_bar: true,
+        }
+    }
+}
+
+impl Settings {
+    /// Push to talk, hands-free, paste last and copy last.
+    pub fn shortcuts(&self) -> [&str; 4] {
+        [&self.hold_shortcut, &self.toggle_shortcut, &self.paste_shortcut, &self.copy_shortcut]
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Entry {
+    pub id: i64,
+    /// Unix time in milliseconds.
+    pub created: i64,
+    pub text: String,
+    pub language: String,
+    pub seconds: f64,
+    pub has_audio: bool,
+}
+
+pub struct Store {
+    db: Mutex<Connection>,
+    dir: PathBuf,
+}
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+fn entry(r: &rusqlite::Row) -> Sql<Entry> {
+    Ok(Entry {
+        id: r.get(0)?,
+        created: r.get(1)?,
+        text: r.get(2)?,
+        language: r.get(3)?,
+        seconds: r.get(4)?,
+        has_audio: r.get(5)?,
+    })
+}
+const ENTRY: &str = "SELECT id, created, text, language, seconds, has_audio FROM history";
+
+impl Store {
+    pub fn open(dir: &Path) -> Result<Self, String> {
+        fs::create_dir_all(dir.join("audio")).map_err(|e| e.to_string())?;
+        let db = Connection::open(dir.join("voiceflow.db")).map_err(|e| e.to_string())?;
+        db.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE IF NOT EXISTS history (
+               id INTEGER PRIMARY KEY AUTOINCREMENT, created INTEGER NOT NULL, text TEXT NOT NULL,
+               language TEXT NOT NULL, seconds REAL NOT NULL, has_audio INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS words (id INTEGER PRIMARY KEY, word TEXT NOT NULL, heard TEXT);
+             CREATE TABLE IF NOT EXISTS snippets (id INTEGER PRIMARY KEY, trigger TEXT NOT NULL, body TEXT NOT NULL);",
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(Self { db: Mutex::new(db), dir: dir.to_path_buf() })
+    }
+
+    pub fn settings(&self) -> Settings {
+        let saved = fs::read(self.dir.join("settings.json"));
+        let Some(saved) = saved.ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else {
+            return Settings::default();
+        };
+        let old = saved.get("version").is_none();
+        let mut settings: Settings = serde_json::from_value(saved).unwrap_or_default();
+        // The old default moves to the new one, once. A shortcut the user chose stays.
+        if old && settings.hold_shortcut == OLD_HOLD {
+            settings.hold_shortcut = hold::DEFAULT.into();
+            let _ = self.save_settings(&settings);
+        }
+        settings
+    }
+
+    pub fn save_settings(&self, s: &Settings) -> Result<(), String> {
+        let part = self.dir.join("settings.json.part");
+        let mut value = serde_json::to_value(s).map_err(|e| e.to_string())?;
+        value["version"] = SETTINGS_VERSION.into();
+        let bytes = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
+        fs::write(&part, bytes)
+            .and_then(|()| fs::rename(&part, self.dir.join("settings.json")))
+            .map_err(|e| e.to_string())
+    }
+
+    /// Where the user put the bar. Kept apart from the settings, which the main window saves as a whole.
+    pub fn bar_place(&self) -> Place {
+        let saved = fs::read(self.dir.join("bar.json"));
+        saved.ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    pub fn save_bar_place(&self, place: &Place) -> Result<(), String> {
+        let part = self.dir.join("bar.json.part");
+        let bytes = serde_json::to_vec_pretty(place).map_err(|e| e.to_string())?;
+        fs::write(&part, bytes).and_then(|()| fs::rename(&part, self.dir.join("bar.json"))).map_err(|e| e.to_string())
+    }
+
+    pub fn audio_path(&self, id: i64) -> PathBuf {
+        self.dir.join("audio").join(format!("{id}.wav"))
+    }
+
+    /// Also drops recordings that are now too old: the app can run for weeks without restarting.
+    pub fn add_history(&self, text: &str, language: &str, seconds: f64, audio: Option<&[f32]>) -> Sql<i64> {
+        let id = {
+            let db = self.db.lock().unwrap();
+            db.execute(
+                "INSERT INTO history (created, text, language, seconds, has_audio) VALUES (?, ?, ?, ?, 0)",
+                params![now(), text, language, seconds],
+            )?;
+            db.last_insert_rowid()
+        };
+        if let Some(samples) = audio
+            && crate::audio::write_wav(&self.audio_path(id), samples).is_ok()
+        {
+            self.db.lock().unwrap().execute("UPDATE history SET has_audio = 1 WHERE id = ?", [id])?;
+        }
+        self.expire_audio()?;
+        Ok(id)
+    }
+
+    pub fn update_history(&self, id: i64, text: &str, language: &str) -> Sql<usize> {
+        self.db
+            .lock()
+            .unwrap()
+            .execute("UPDATE history SET text = ?, language = ? WHERE id = ?", params![text, language, id])
+    }
+
+    /// The newest 50 entries containing `query`, older than the entry `before`.
+    pub fn history(&self, query: &str, before: Option<i64>) -> Sql<Vec<Entry>> {
+        // Matched here because SQLite's LIKE ignores case only for English letters.
+        let needle = query.trim().to_lowercase();
+        let db = self.db.lock().unwrap();
+        let mut q = db.prepare(&format!("{ENTRY} WHERE id < ? ORDER BY id DESC"))?;
+        q.query_map([before.unwrap_or(i64::MAX)], entry)?
+            .filter(|e| e.as_ref().ok().is_none_or(|e| e.text.to_lowercase().contains(&needle)))
+            .take(50)
+            .collect()
+    }
+
+    pub fn entry(&self, id: i64) -> Sql<Option<Entry>> {
+        self.db.lock().unwrap().query_row(&format!("{ENTRY} WHERE id = ?"), [id], entry).optional()
+    }
+
+    pub fn last_text(&self) -> Option<String> {
+        let db = self.db.lock().unwrap();
+        db.query_row("SELECT text FROM history WHERE text <> '' ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).ok()
+    }
+
+    pub fn delete_history(&self, id: i64) -> Sql<()> {
+        self.db.lock().unwrap().execute("DELETE FROM history WHERE id = ?", [id])?;
+        let _ = fs::remove_file(self.audio_path(id));
+        Ok(())
+    }
+
+    pub fn clear_history(&self) -> Sql<()> {
+        self.drop_audio(i64::MAX)?;
+        self.db.lock().unwrap().execute("DELETE FROM history", [])?;
+        Ok(())
+    }
+
+    pub fn expire_audio(&self) -> Sql<()> {
+        self.drop_audio(now() - AUDIO_DAYS * 86_400_000)
+    }
+
+    fn drop_audio(&self, before: i64) -> Sql<()> {
+        let ids: Vec<i64> = self
+            .db
+            .lock()
+            .unwrap()
+            .prepare("SELECT id FROM history WHERE has_audio = 1 AND created < ?")?
+            .query_map([before], |r| r.get(0))?
+            .collect::<Sql<_>>()?;
+        // Files are removed without holding the database lock.
+        for id in ids {
+            let _ = fs::remove_file(self.audio_path(id));
+            self.db.lock().unwrap().execute("UPDATE history SET has_audio = 0 WHERE id = ?", [id])?;
+        }
+        Ok(())
+    }
+
+    pub fn words(&self) -> Sql<Vec<Word>> {
+        let db = self.db.lock().unwrap();
+        let mut q = db.prepare("SELECT id, word, heard FROM words ORDER BY id DESC")?;
+        q.query_map([], |r| Ok(Word { id: r.get(0)?, word: r.get(1)?, heard: r.get(2)? }))?.collect()
+    }
+
+    /// An id of 0 adds a new one.
+    pub fn save_word(&self, w: &Word) -> Sql<()> {
+        let id = (w.id != 0).then_some(w.id);
+        let heard = w.heard.as_deref().map(str::trim).filter(|h| !h.is_empty());
+        let db = self.db.lock().unwrap();
+        db.execute(
+            "INSERT OR REPLACE INTO words (id, word, heard) VALUES (?, ?, ?)",
+            params![id, w.word.trim(), heard],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_word(&self, id: i64) -> Sql<()> {
+        self.db.lock().unwrap().execute("DELETE FROM words WHERE id = ?", [id]).map(|_| ())
+    }
+
+    pub fn snippets(&self) -> Sql<Vec<Snippet>> {
+        let db = self.db.lock().unwrap();
+        let mut q = db.prepare("SELECT id, trigger, body FROM snippets ORDER BY id DESC")?;
+        q.query_map([], |r| Ok(Snippet { id: r.get(0)?, trigger: r.get(1)?, body: r.get(2)? }))?.collect()
+    }
+
+    pub fn save_snippet(&self, s: &Snippet) -> Sql<()> {
+        let id = (s.id != 0).then_some(s.id);
+        let db = self.db.lock().unwrap();
+        db.execute(
+            "INSERT OR REPLACE INTO snippets (id, trigger, body) VALUES (?, ?, ?)",
+            params![id, s.trigger.trim(), s.body],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_snippet(&self, id: i64) -> Sql<()> {
+        self.db.lock().unwrap().execute("DELETE FROM snippets WHERE id = ?", [id]).map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store(name: &str) -> Store {
+        let dir = std::env::temp_dir().join(format!("voiceflow-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        Store::open(&dir).unwrap()
+    }
+
+    #[test]
+    fn history_searches_literally_and_pages() {
+        let s = store("history");
+        s.add_history("half is 50% done", "en", 1.0, None).unwrap();
+        let id = s.add_history("fifty five", "en", 1.0, Some(&[0.0; 160])).unwrap();
+        assert_eq!(s.history("50%", None).unwrap().len(), 1);
+        assert_eq!(s.history("_", None).unwrap().len(), 0);
+        assert_eq!(s.history("", Some(id)).unwrap().len(), 1);
+        assert!(s.entry(id).unwrap().unwrap().has_audio);
+        assert_eq!(s.last_text().unwrap(), "fifty five");
+        s.clear_history().unwrap();
+        assert!(!s.audio_path(id).exists());
+        assert!(s.history("", None).unwrap().is_empty());
+        // a new recording must never pick up an old one's id
+        assert!(s.add_history("next", "en", 1.0, None).unwrap() > id);
+    }
+
+    #[test]
+    fn history_search_ignores_case_in_any_alphabet() {
+        let s = store("case");
+        s.add_history("Привет, Zoë", "ru", 1.0, None).unwrap();
+        assert_eq!(s.history("привет", None).unwrap().len(), 1);
+        assert_eq!(s.history("ZOË", None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn old_recordings_expire_while_the_app_runs() {
+        let s = store("expiry");
+        let old = s.add_history("old", "en", 1.0, Some(&[0.0; 160])).unwrap();
+        let month_ago = now() - 30 * 86_400_000;
+        s.db.lock().unwrap().execute("UPDATE history SET created = ? WHERE id = ?", params![month_ago, old]).unwrap();
+        let new = s.add_history("new", "en", 1.0, Some(&[0.0; 160])).unwrap();
+        assert!(!s.audio_path(old).exists() && s.audio_path(new).exists());
+        assert!(!s.entry(old).unwrap().unwrap().has_audio);
+    }
+
+    #[test]
+    fn the_old_push_to_talk_default_is_moved_once() {
+        let s = store("hold-default");
+        let file = s.dir.join("settings.json");
+        fs::write(&file, r#"{"hold_shortcut":"Ctrl+Shift+Space","sounds":false}"#).unwrap();
+        let settings = s.settings();
+        assert_eq!((settings.hold_shortcut.as_str(), settings.sounds), (hold::DEFAULT, false));
+        // chosen again afterwards, it stays
+        s.save_settings(&Settings { hold_shortcut: OLD_HOLD.into(), ..settings }).unwrap();
+        assert_eq!(s.settings().hold_shortcut, OLD_HOLD);
+        // any other choice was never the default
+        fs::write(&file, r#"{"hold_shortcut":"F8"}"#).unwrap();
+        assert_eq!(s.settings().hold_shortcut, "F8");
+    }
+
+    #[test]
+    fn settings_saved_before_live_typing_turn_it_on() {
+        let s = store("old-settings");
+        fs::write(s.dir.join("settings.json"), r#"{"language":"ru","cleanup":false}"#).unwrap();
+        let settings = s.settings();
+        assert!(settings.live_typing && settings.language == "ru" && !settings.cleanup);
+    }
+
+    #[test]
+    fn settings_saved_before_the_pill_turn_it_on() {
+        let s = store("old-pill");
+        fs::write(s.dir.join("settings.json"), r#"{"version":1,"sounds":false}"#).unwrap();
+        assert!(s.settings().always_show_bar && !s.settings().sounds);
+    }
+
+    #[test]
+    fn the_bar_stays_where_it_was_put() {
+        let s = store("bar-place");
+        assert_eq!(s.bar_place(), Place::default());
+        let place = Place { edge: crate::spot::Edge::Left, monitor: Some(r"\\.\DISPLAY2".into()) };
+        s.save_bar_place(&place).unwrap();
+        assert_eq!(s.bar_place(), place);
+        // a damaged file means the usual place
+        fs::write(s.dir.join("bar.json"), "{").unwrap();
+        assert_eq!(s.bar_place(), Place::default());
+    }
+
+    #[test]
+    fn words_and_settings_round_trip() {
+        let s = store("words");
+        s.save_word(&Word { id: 0, word: " GitHub ".into(), heard: Some(" ".into()) }).unwrap();
+        let mut w = s.words().unwrap().remove(0);
+        assert_eq!((w.word.as_str(), w.heard.as_deref()), ("GitHub", None));
+        w.word = "GitLab".into();
+        s.save_word(&w).unwrap();
+        assert_eq!(s.words().unwrap().len(), 1);
+        let set = Settings { language: "ru".into(), ..Default::default() };
+        s.save_settings(&set).unwrap();
+        assert_eq!(s.settings(), set);
+    }
+}

@@ -1,0 +1,24 @@
+@theme {
+  --color-bg: light-dark(#f7f5f0, #161b19);
+  --color-panel: light-dark(#fffefb, #1f2623);
+  --color-line: light-dark(#dedacf, #34403b);
+  --color-ink: light-dark(#1d2a26, #ece9e1);
+  --color-muted: light-dark(#5d6964, #9aa8a2);
+  --color-accent: light-dark(#1f5c4a, #f2b544);
+  --color-on-accent: light-dark(#ffffff, #1d2a26);
+  --color-bad: light-dark(#a02c2c, #ff9b91);
+  --color-alert: light-dark(#a02c2c, #7a2b2b);
+
+  /* The Flow Bar floats over other apps, so it stays dark. */
+  --color-bar: #1d2a26;
+  --color-bar-line: #3c4f48;
+  --color-bar-button: #33453f;
+  --color-bar-hover: #435a52;
+  --color-bar-text: #f4f1ea;
+  --color-amber: #f2b544;
+  --color-amber-hover: #ffc85f;
+  --color-bar-error: #5b2323;
+  --color-bar-error-line: #8a3b3b;
+  /* The resting pill when something is wrong: brighter, to be noticed at a few pixels high. */
+  --color-bar-alert: #a93a3a;
+}

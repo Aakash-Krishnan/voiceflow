@@ -1,0 +1,70 @@
+import { describe, expect, it, test } from "vitest";
+import catalog from "../src-tauri/catalog.json";
+import { clock, dayLabel, keyNames, languageName, languageOptions, modifierName, modifiersOnly, modifierShortcut, shortCode, shortcutFrom } from "./format";
+
+const press = (code: string, mods = {}) => ({ code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods });
+
+test("a shortcut is recorded only once a real key is down", () => {
+  expect(shortcutFrom(press("ControlLeft", { ctrlKey: true }))).toBeNull();
+  expect(shortcutFrom(press("KeyD", { ctrlKey: true, shiftKey: true }))).toBe("Ctrl+Shift+KeyD");
+  expect(shortcutFrom(press("F8"))).toBe("F8");
+});
+
+test("modifiers alone make a shortcut from two on", () => {
+  expect(modifierName("ControlRight")).toBe("Ctrl");
+  expect(modifierName("MetaLeft")).toBe("Super");
+  expect(modifierName("KeyA")).toBeUndefined();
+  expect(modifierShortcut(new Set(["Shift"]))).toBeNull();
+  expect(modifierShortcut(new Set(["Shift", "Ctrl"]))).toBe("Ctrl+Shift");
+  expect(modifiersOnly("Ctrl+Shift")).toBe(true);
+  expect(modifiersOnly("Fn")).toBe(true);
+  expect(modifiersOnly("Ctrl+Shift+Space")).toBe(false);
+  expect(modifiersOnly("F8")).toBe(false);
+});
+
+test("shortcuts read like the keyboard", () => {
+  expect(keyNames("Ctrl+Shift+KeyD", false)).toEqual(["Ctrl", "Shift", "D"]);
+  expect(keyNames("Super+Space", true)).toEqual(["⌘", "Space"]);
+});
+
+test("every language in the catalog has its own readable name", () => {
+  const codes = catalog.packs.flatMap((p) => p.langs);
+  const names = codes.map(languageName);
+  names.forEach((n, i) => expect(n, codes[i]).toMatch(/^\p{Lu}/u));
+  // Bengali is in two packs
+  expect(new Set(names).size).toBe(new Set(codes).size);
+});
+
+test("times", () => {
+  expect(clock(59.6)).toBe("1:00");
+  const now = new Date(2026, 0, 2, 0, 5).getTime();
+  expect(dayLabel(new Date(2026, 0, 1, 23, 59).getTime(), now)).toBe("Yesterday");
+  expect(dayLabel(now, now)).toBe("Today");
+});
+
+describe("the list of languages", () => {
+  const all = languageOptions(catalog.packs.map((p) => ({ ...p, installed: false, bundled: false, damaged: false })));
+
+  it("names every language of the catalog, each once", () => {
+    expect(all.length).toBeGreaterThan(70);
+    expect(new Set(all.map((o) => o.name)).size).toBe(all.length);
+    expect(new Set(all.map((o) => o.code)).size).toBe(all.length);
+    for (const { code, name } of all) {
+      expect(name, code).not.toBe(code);
+      expect(name, code).toMatch(/^\p{Lu}[\p{L} ()-]+$/u);
+    }
+  });
+
+  it("has a short code of its own for each", () => {
+    const short = all.map((o) => shortCode(o.code));
+    expect(new Set(short).size).toBe(all.length);
+    for (const code of short) expect(code.length).toBeLessThanOrEqual(5);
+  });
+
+  it("takes a language in two models from the one that is here, else the smaller", () => {
+    const bengali = (installed: string) =>
+      languageOptions(catalog.packs.map((p) => ({ ...p, installed: p.file === installed, bundled: false, damaged: false }))).find((o) => o.code === "bn")?.pack.file;
+    expect(bengali("")).toBe("bn.tzf.gz");
+    expect(bengali("gu-bn-pa-si-or-as.tzf.gz")).toBe("gu-bn-pa-si-or-as.tzf.gz");
+  });
+});

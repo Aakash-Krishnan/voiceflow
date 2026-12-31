@@ -1,0 +1,65 @@
+@import "tailwindcss" source("./");
+@import "./theme.css";
+
+/* The window is transparent: only the bar itself is painted. */
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+    background: transparent;
+    user-select: none;
+  }
+  body {
+    color: var(--color-bar-text);
+    font: 500 13px system-ui, sans-serif;
+  }
+  /* Held to the side the window keeps, so that the bar stays put while its window changes size. */
+  #root {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    /* "safe": what is wider than the window, for a moment or at a large text size, keeps its left end on screen. */
+    align-items: safe center;
+  }
+  #root > * {
+    flex: none;
+  }
+  [data-edge="left"] #root {
+    justify-content: center;
+    align-items: flex-start;
+  }
+  [data-edge="right"] #root {
+    justify-content: center;
+    align-items: flex-end;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-amber);
+  }
+  .words {
+    overflow-anchor: none;
+    scrollbar-gutter: stable;
+  }
+  /* A slim bar without arrow buttons. The standard scrollbar properties would override these. */
+  .slim::-webkit-scrollbar {
+    width: 6px;
+  }
+  .slim::-webkit-scrollbar-thumb {
+    border-radius: 3px;
+    background: var(--color-bar-hover);
+  }
+  /* A download's progress, as a thin line. */
+  progress.download {
+    appearance: none;
+    background: transparent;
+  }
+  progress.download::-webkit-progress-bar {
+    border-radius: 2px;
+    background: var(--color-bar-button);
+  }
+  progress.download::-webkit-progress-value {
+    border-radius: 2px;
+    background: var(--color-amber);
+  }
+}

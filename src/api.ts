@@ -1,0 +1,89 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export type Settings = {
+  language: string;
+  device: string;
+  hold_shortcut: string;
+  toggle_shortcut: string;
+  paste_shortcut: string;
+  copy_shortcut: string;
+  cleanup: boolean;
+  sounds: boolean;
+  mute_others: boolean;
+  keep_audio: boolean;
+  autostart: boolean;
+  live_typing: boolean;
+  always_show_bar: boolean;
+};
+export type Entry = { id: number; created: number; text: string; language: string; seconds: number; has_audio: boolean };
+export type Word = { id: number; word: string; heard: string | null };
+export type Snippet = { id: number; trigger: string; body: string };
+/** A speech model. `installed` is false for a damaged one too. */
+export type Pack = { file: string; name: string; langs: string[]; bytes: number; installed: boolean; bundled: boolean; damaged: boolean };
+/** A model being downloaded, or one that failed to (`error`). `language` is the one that was asked for. */
+export type Download = { percent: number; language: string; error: string | null };
+/** By model file, and the language to switch to once its model is here. Comes as "downloads" events too. */
+export type Downloads = { packs: Record<string, Download>; wanted: string | null };
+export type Status = {
+  phase: "listening" | "working" | "pasted" | "check" | "copied" | "error" | "idle";
+  level: number;
+  seconds: number;
+  message: string;
+  sounds: boolean;
+  /** The bar is to show the words: they are not, or may not be, going into a text box as they come. */
+  preview: boolean;
+};
+
+/** The words heard so far, while listening: those that have settled and those that may still change. */
+export type Preview = { settled: string; changing: string };
+
+/** What the Flow Bar needs to know besides the dictation. */
+export type BarState = {
+  /** The pill is shown between dictations. */
+  pill: boolean;
+  edge: "bottom" | "left" | "right";
+  /** Push to talk. */
+  shortcut: string;
+  /** The language to be spoken. */
+  language: string;
+  /** Why VoiceFlow can't be used as set up, in a few words. */
+  problem: string | null;
+};
+
+export const api = {
+  settings: () => invoke<Settings>("get_settings"),
+  /** Saves everything but the language. Every change to the settings also comes as a "settings" event. */
+  saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
+  setLanguage: (language: string) => invoke<void>("set_language", { language }),
+  pauseShortcuts: (paused: boolean) => invoke<void>("pause_shortcuts", { paused }),
+  startupProblem: () => invoke<string | null>("startup_problem"),
+  devices: () => invoke<string[]>("devices"),
+  packs: () => invoke<Pack[]>("packs"),
+  downloads: () => invoke<Downloads>("downloads"),
+  /** Returns once it has started: "downloads" events say how it goes. `language` is switched to when it is here. */
+  downloadPack: (file: string, language: string) => invoke<void>("download_pack", { file, language }),
+  removePack: (file: string) => invoke<void>("remove_pack", { file }),
+  history: (query: string, before?: number) => invoke<Entry[]>("history", { query, before }),
+  deleteHistory: (id: number) => invoke<void>("delete_history", { id }),
+  clearHistory: () => invoke<void>("clear_history"),
+  recording: (id: number) => invoke<ArrayBuffer>("recording", { id }),
+  retry: (id: number) => invoke<Entry | null>("retry", { id }),
+  copy: (text: string) => invoke<void>("copy", { text }),
+  words: () => invoke<Word[]>("words"),
+  saveWord: (word: Word) => invoke<void>("save_word", { word }),
+  deleteWord: (id: number) => invoke<void>("delete_word", { id }),
+  snippets: () => invoke<Snippet[]>("snippets"),
+  saveSnippet: (snippet: Snippet) => invoke<void>("save_snippet", { snippet }),
+  deleteSnippet: (id: number) => invoke<void>("delete_snippet", { id }),
+  /** The Flow Bar's window, in screen pixels. */
+  fitBar: (width: number, height: number) => invoke<void>("fit_bar", { width, height }),
+  /** Says the Flow Bar's page has loaded. Later changes come as "bar" events. */
+  barReady: () => invoke<BarState>("bar_ready"),
+  /** Moves the pill with the pointer until the mouse button is let go. */
+  dragBar: () => invoke<void>("drag_bar"),
+  /** The list of languages has opened: the bar takes the keyboard, so that it can be typed in. */
+  openList: () => invoke<void>("open_list"),
+  /** It has closed: the keyboard goes back. Rust can ask for this too, with a "close-list" event. */
+  closeList: () => invoke<void>("close_list"),
+  dictate: (action: "toggle" | "finish" | "cancel" | "copy") => invoke<void>("dictate", { action }),
+};
