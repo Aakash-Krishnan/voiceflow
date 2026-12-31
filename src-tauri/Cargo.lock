@@ -4482,6 +4482,7 @@ dependencies = [
  "cpal",
  "enigo",
  "flate2",
+ "objc2",
  "objc2-app-kit",
  "regex",
  "rusqlite",

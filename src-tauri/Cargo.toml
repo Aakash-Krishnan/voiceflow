@@ -40,6 +40,7 @@ windows = { version = "0.62", features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3", features = ["NSWorkspace", "NSRunningApplication", "NSEvent", "block2"] }
 block2 = "0.6"
+objc2 = "0.6"
 
 # Speech recognition is far too slow without optimisation, even while developing.
 [profile.dev.package.tinyasr]
