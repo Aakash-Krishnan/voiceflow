@@ -30,13 +30,13 @@ pub const LCTRL: u16 = 1;
 #[cfg(any(windows, test))]
 pub const RCTRL: u16 = 1 << 1;
 pub const LALT: u16 = 1 << 2;
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub const RALT: u16 = 1 << 3;
 pub const LSHIFT: u16 = 1 << 4;
 #[cfg(any(windows, test))]
 pub const RSHIFT: u16 = 1 << 5;
 pub const LSUPER: u16 = 1 << 6;
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub const RSUPER: u16 = 1 << 7;
 #[cfg(any(target_os = "macos", test))]
 pub const FNKEY: u16 = 1 << 8;
@@ -326,6 +326,7 @@ impl Machine {
     }
 
     /// The keyboard was out of sight, such as behind the lock screen or while asleep: assume all keys are up.
+    #[cfg(any(windows, test))]
     pub fn reset(&mut self) -> Option<Action> {
         let action = (self.state == State::Holding).then_some(Action::Finish);
         *self = Self { chosen: self.chosen, ..Default::default() };

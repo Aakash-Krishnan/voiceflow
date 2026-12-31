@@ -61,6 +61,7 @@ pub fn saved_monitor<'a>(mut names: impl Iterator<Item = Option<&'a str>>, saved
 }
 
 /// Whether a window leaves nothing of the screen to be seen.
+#[cfg(any(windows, test))]
 pub fn covers(window: Area, screen: Area) -> bool {
     window.x <= screen.x
         && window.y <= screen.y
