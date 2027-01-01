@@ -1,7 +1,7 @@
 /** A pretend Rust backend for the interface tests. It is loaded only by `vite --mode ui-test`. */
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
-import type { BarState, Downloads, Entry, Note, Pack, Settings, Snippet, Statistics, Word } from "../../src/api";
+import type { BarState, Downloads, Entry, Note, Offer, Pack, Settings, Snippet, Statistics, Word } from "../../src/api";
 
 export type Backend = {
   settings: Settings;
@@ -15,6 +15,8 @@ export type Backend = {
   startupProblem: string | null;
   /** The side of the screen the pill is kept at. */
   edge: BarState["edge"];
+  /** What saving a correction suggests. The comparison proper is Rust's, and tested there. */
+  offers: Offer[];
 };
 
 /** What a test starts with. `settings` may name only what differs from the usual. */
@@ -58,6 +60,7 @@ const settings: Settings = {
   cleanup: true,
   smart_format: true,
   press_enter: false,
+  learn_words: true,
   sounds: true,
   mute_others: true,
   keep_audio: true,
@@ -79,6 +82,7 @@ const state: Backend = {
   devices: ["Desk microphone"],
   startupProblem: null,
   edge: "bottom",
+  offers: [],
   ...window.mockOptions,
   settings: { ...settings, ...window.mockOptions?.settings },
 };
@@ -226,6 +230,13 @@ async function answer(cmd: string, args: Args): Promise<unknown> {
     case "delete_history":
       state.entries = state.entries.filter((e) => e.id !== args.id);
       return;
+    case "edit_history": {
+      const text = args.text.trim();
+      if (!text) throw "A dictation can't be empty. Use Delete to remove it.";
+      if (!state.entries.some((e) => e.id === args.id)) throw "This dictation has been deleted";
+      state.entries = state.entries.map((e) => (e.id === args.id ? { ...e, text } : e));
+      return state.settings.learn_words ? structuredClone(state.offers) : [];
+    }
     case "clear_history":
       state.entries = [];
       return;

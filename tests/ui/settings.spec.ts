@@ -71,6 +71,17 @@ test("pressing Enter by voice is off, and can be turned on", async ({ page }) =>
   await lastCall(page, "save_settings").toMatchObject({ settings: { press_enter: true, smart_format: true } });
 });
 
+test("suggesting words from corrections is on, and can be turned off", async ({ page }) => {
+  await open(page);
+  await tab(page, "Settings");
+  const toggle = page.getByRole("switch", { name: "Suggest words from my corrections" });
+  await expect(toggle).toBeChecked();
+  await expect(page.getByText("Only edits made there are looked at.")).toBeVisible();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await lastCall(page, "save_settings").toMatchObject({ settings: { learn_words: false, cleanup: true } });
+});
+
 test("a new shortcut is recorded while the old ones are paused", async ({ page }) => {
   await open(page);
   await tab(page, "Settings");

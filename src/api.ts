@@ -17,6 +17,8 @@ export type Settings = {
   smart_format: boolean;
   /** "Press enter" at the end of a dictation presses Enter. */
   press_enter: boolean;
+  /** Offer dictionary words after a dictation is edited in History. */
+  learn_words: boolean;
   sounds: boolean;
   mute_others: boolean;
   keep_audio: boolean;
@@ -39,6 +41,8 @@ export type Statistics = {
   daily: number[];
 };
 export type Word = { id: number; word: string; heard: string | null };
+/** "Always write `word` instead of `heard`?", after a correction in History. */
+export type Offer = { heard: string; word: string };
 export type Snippet = { id: number; trigger: string; body: string };
 /** A note in the scratchpad. `created` and `updated` are Unix time in milliseconds. */
 export type Note = { id: number; created: number; updated: number; text: string };
@@ -99,6 +103,8 @@ export const api = {
   removePack: (file: string) => invoke<void>("remove_pack", { file }),
   history: (query: string, before?: number) => invoke<Entry[]>("history", { query, before }),
   deleteHistory: (id: number) => invoke<void>("delete_history", { id }),
+  /** Saves the corrected text of a dictation. Answers with the words it suggests for the dictionary. */
+  editHistory: (id: number, text: string) => invoke<Offer[]>("edit_history", { id, text }),
   clearHistory: () => invoke<void>("clear_history"),
   /** `days` are the starts of the local days in Unix milliseconds, the oldest first and today's last. */
   statistics: (days: number[]) => invoke<Statistics>("statistics", { days }),

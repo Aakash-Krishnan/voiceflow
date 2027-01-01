@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { api, type Settings } from "./api";
 import type { useModels } from "./downloads";
+import { drafts } from "./drafts";
 import { autoName, detectable, isMac, languageName, languageOptions, megabytes, modifierName, modifierShortcut, modifiersOnly, shortcutFrom } from "./format";
 import { actions, Button, card, field, heading, Keys, note, Page, row, Toggle, useRun } from "./ui";
 
@@ -39,6 +40,7 @@ export function SettingsPage({ settings, onChange, models }: Props) {
       <Toggle label="Smart formatting" note="Say “bullet point”, “new line” or “no, I meant Friday” and it is written that way. English only." value={settings.smart_format} onChange={(smart_format) => onChange({ smart_format })} />
 
       <Toggle label="Press Enter when I say so" note="End with “press enter” and Enter is pressed after the text, which sends a chat message. English only." value={settings.press_enter} onChange={(press_enter) => onChange({ press_enter })} />
+      <Toggle label="Suggest words from my corrections" note="After you edit a dictation in History, offers to add the fix to your dictionary. Only edits made there are looked at." value={settings.learn_words} onChange={(learn_words) => onChange({ learn_words })} />
 
       <h2 className={heading}>Shortcuts</h2>
       <Shortcut
@@ -284,7 +286,13 @@ function ClearHistory() {
       </span>
       <span className={actions}>
         {asking && <Button onClick={() => setAsking(false)}>Cancel</Button>}
-        <Button variant={asking ? "danger" : "default"} onClick={() => (asking ? run(api.clearHistory, "History deleted").then(() => setAsking(false)) : setAsking(true))}>
+        <Button variant={asking ? "danger" : "default"} onClick={() => {
+            if (!asking) return setAsking(true);
+            void run(api.clearHistory, "History deleted").then((deleted) => {
+              if (deleted) drafts.clear(); // of dictations that are gone
+              setAsking(false);
+            });
+          }}>
           {asking ? "Delete everything" : "Delete all…"}
         </Button>
       </span>
