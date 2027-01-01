@@ -15,6 +15,14 @@ pub fn give_back(has_it: bool, previous: Option<usize>, exists: impl Fn(usize) -
     previous.filter(|&w| has_it && exists(w))
 }
 
+/// The window to give the keyboard straight back to when the bar is made active. A click on it does that while another
+/// window of ours is in front, although the bar takes no focus: its web view focuses itself. `borrowing`: the list is
+/// open, so the bar is meant to have it. `from`: the window that was active, 0 if it was another app's.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn taken_by_a_click(borrowing: bool, from: usize) -> Option<usize> {
+    (!borrowing && from != 0).then_some(from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -27,6 +35,13 @@ mod tests {
     #[test]
     fn a_window_the_user_went_to_meanwhile_keeps_it() {
         assert_eq!(give_back(false, Some(7), |_| true), None);
+    }
+
+    #[test]
+    fn a_click_on_the_bar_leaves_the_keyboard_with_our_window() {
+        assert_eq!(taken_by_a_click(false, 7), Some(7));
+        assert_eq!(taken_by_a_click(true, 7), None); // the list of languages is typed in
+        assert_eq!(taken_by_a_click(false, 0), None); // another app's window: left to Windows
     }
 
     #[test]

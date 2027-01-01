@@ -3,16 +3,20 @@ use crate::{
     App, audio,
     engine::Listening,
     hold::{Action, Running},
-    live::{Live, Outbox},
+    live::{self, Live, Outbox, Update},
+    lock::Locked,
+    log,
     platform::{
-        Mute, Paste, Watch, foreground, in_front, may_insert, release_for_typing, set_running, type_secret,
-        types_while_held,
+        Mute, Paste, Watch, foreground, in_front, may_insert, press_enter, release_for_typing, set_running,
+        type_secret, types_while_held,
     },
+    plus,
     route::{Class, Route},
     text,
 };
 use serde::Serialize;
 use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         atomic::Ordering,
         mpsc::{Receiver, RecvTimeoutError},
@@ -27,6 +31,11 @@ const MUTE_AFTER: Duration = Duration::from_millis(250);
 /// How long a finished dictation waits for the first answer about what has the keyboard: a password box must not be
 /// found out only after the text is in History.
 const ANSWER_BY: Duration = Duration::from_secs(1);
+const NO_PLUS: &str = "English Plus didn't work, so plain English was used. Check it in Settings.";
+const BROKE: &str = "Something went wrong. Try again.";
+const BROKE_KEPT: &str = "Something went wrong. What was heard is in History.";
+const NOT_RETRIED: &str = "English Plus didn't work, so this dictation was left as it was. Check it in Settings.";
+const NO_ENTER: &str = "Your text is in, but Enter wasn't pressed.";
 const COPIED: &str = if cfg!(target_os = "macos") {
     "Copied. Click a text box and press Cmd+V."
 } else {
@@ -34,7 +43,10 @@ const COPIED: &str = if cfg!(target_os = "macos") {
 };
 
 pub enum Cmd {
+    /// The keyboard's push to talk.
     Hold(bool),
+    /// The mouse button's. Apart from the keyboard's, so that letting one go doesn't end what the other began.
+    ButtonHold(bool),
     Toggle,
     Finish,
     Cancel,
@@ -53,6 +65,16 @@ impl From<Action> for Cmd {
             Action::StopHandsFree => Cmd::Finish,
             Action::Abort => Cmd::Abort,
             Action::Cancel => Cmd::Cancel,
+        }
+    }
+}
+
+impl Cmd {
+    pub fn from_button(action: Action) -> Self {
+        match action {
+            Action::Start => Cmd::ButtonHold(true),
+            Action::Finish => Cmd::ButtonHold(false),
+            other => other.into(),
         }
     }
 }
@@ -89,6 +111,42 @@ struct Told {
     language: Option<String>,
     /// Said once: it doesn't work.
     notice: String,
+    /// What has been heard and is not in History yet, should the dictation break off.
+    unsaved: Option<Unsaved>,
+}
+
+#[derive(Debug, PartialEq)]
+struct Unsaved {
+    text: String,
+    language: String,
+    seconds: f64,
+}
+
+/// What may be kept if the dictation breaks off: nothing while it isn't known what has the keyboard, and nothing of a
+/// password.
+fn unsaved(route: &Route, watch: &Watch, text: String, language: &str, samples: usize) -> Option<Unsaved> {
+    let known = watch.latest().is_some() && !route.secret();
+    let seconds = samples as f64 / f64::from(audio::RATE);
+    (known && !text.is_empty()).then(|| Unsaved { text, language: language.into(), seconds })
+}
+
+/// All the words of an update, as the recognizer has them.
+fn all_heard(update: &Update) -> String {
+    live::join(&[&update.committed[..], &update.shown, &update.open].concat())
+}
+
+/// One dictation. A panic in it becomes an error like any other, after what had been heard has been given to `keep`:
+/// the thread lives on, and what the dictation held, such as the microphone and the muting, is let go as it unwinds.
+fn guarded(
+    told: &mut Told,
+    dictation: impl FnOnce(&mut Told) -> Result<Done, String>,
+    keep: impl FnOnce(Unsaved) -> bool,
+) -> Result<Done, String> {
+    catch_unwind(AssertUnwindSafe(|| dictation(told))).unwrap_or_else(|_| {
+        // Keeping it must not end the thread either.
+        let kept = told.unsaved.take().is_some_and(|u| catch_unwind(AssertUnwindSafe(|| keep(u))).unwrap_or(false));
+        Err(if kept { BROKE_KEPT } else { BROKE }.into())
+    })
 }
 
 const UNDETECTED: &str = "Auto-detect isn't working, so the language you spoke last is used. Reinstall VoiceFlow.";
@@ -117,6 +175,7 @@ enum Done {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
     Hold,
+    ButtonHold,
     Toggle,
 }
 
@@ -132,6 +191,7 @@ fn step(mode: Mode, cmd: &Cmd) -> Step {
         (Cmd::Cancel, _) | (Cmd::Abort, Mode::Hold) => Step::Cancel,
         (Cmd::Finish | Cmd::Toggle, _) => Step::Finish,
         (Cmd::Hold(false), Mode::Hold) | (Cmd::Hold(true), Mode::Toggle) => Step::Finish,
+        (Cmd::ButtonHold(false), Mode::ButtonHold) => Step::Finish,
         _ => Step::Continue,
     }
 }
@@ -141,17 +201,27 @@ pub fn run(app: AppHandle, commands: Receiver<Cmd>) {
     while let Some(cmd) = next.take().or_else(|| commands.recv().ok()) {
         let mode = match cmd {
             Cmd::Hold(true) => Mode::Hold,
+            Cmd::ButtonHold(true) => Mode::ButtonHold,
             Cmd::Toggle => Mode::Toggle,
             _ => continue,
         };
         let sounds = app.state::<App>().settings().sounds;
-        set_running(if mode == Mode::Hold { Running::Hold } else { Running::HandsFree });
+        set_running(if mode == Mode::Toggle { Running::HandsFree } else { Running::Hold });
         // First, so that the text goes to the app the user was in, not to the search box.
         crate::bar::end_list_now(&app);
         crate::bar::dictation_started(&app);
         crate::set_recording(&app, true);
         let mut told = Told::default();
-        let result = dictate(&app, &commands, &mut next, mode, &mut told);
+        let result = guarded(
+            &mut told,
+            |told| dictate(&app, &commands, &mut next, mode, told),
+            |heard| {
+                let state = app.state::<App>();
+                let kept = state.store.add_history(&heard.text, &heard.language, heard.seconds, None).is_ok();
+                let _ = app.emit("history", ());
+                kept
+            },
+        );
         let send = |phase, message: &str| {
             let (message, language) = (message.into(), told.language.clone());
             let status = Status { phase, level: 0.0, seconds: 0, message, sounds, preview: false, language };
@@ -181,6 +251,7 @@ pub fn run(app: AppHandle, commands: Receiver<Cmd>) {
             }
             Ok(Done::Cancelled) => 0,
             Err(message) => {
+                log::error("dictation", &message);
                 send(Phase::Error, &message);
                 3500
             }
@@ -202,7 +273,7 @@ pub fn run(app: AppHandle, commands: Receiver<Cmd>) {
                     linger = 3500;
                 }
                 end = Instant::now() + Duration::from_millis(linger);
-            } else if !matches!(cmd, Cmd::Hold(false) | Cmd::Abort) {
+            } else if !matches!(cmd, Cmd::Hold(false) | Cmd::ButtonHold(false) | Cmd::Abort) {
                 next = Some(cmd);
                 break;
             }
@@ -259,7 +330,7 @@ fn cancelled(commands: &Receiver<Cmd>, next: &mut Option<Cmd>) -> bool {
     while next.is_none() {
         match commands.try_recv() {
             Ok(Cmd::Cancel) => return true,
-            Ok(start @ (Cmd::Hold(true) | Cmd::Toggle)) => *next = Some(start),
+            Ok(start @ (Cmd::Hold(true) | Cmd::ButtonHold(true) | Cmd::Toggle)) => *next = Some(start),
             Ok(_) => {}
             Err(_) => break,
         }
@@ -283,10 +354,10 @@ fn outcome(paste: Paste, partly: bool, saved: bool) -> Result<Done, String> {
 /// Takes note of the language once the recognizer knows it.
 fn learn(app: &App, listening: &Listening, auto: bool, live: &mut Live, language: &mut String, told: &mut Told) {
     let Some(chosen) = listening.chosen() else { return };
-    language.clone_from(&chosen.language);
+    *language = plus::written(&chosen.language).into();
     live.set_language(language);
     if auto {
-        told.language = Some(language.clone());
+        told.language = Some(chosen.language.clone());
     }
     if chosen.undetected && !app.warned.swap(true, Ordering::Relaxed) {
         told.notice = UNDETECTED.into();
@@ -303,7 +374,8 @@ fn dictate(
     let state = app.state::<App>();
     let settings = state.settings();
     // Whether words are typed while the user speaks. If not, the bar is the only place to see them.
-    let typing = settings.live_typing && (mode == Mode::Toggle || types_while_held(&settings.hold_shortcut));
+    // A mouse button that is held turns no typing into a shortcut.
+    let typing = settings.live_typing && (mode != Mode::Hold || types_while_held(&settings.hold_shortcut));
     let mut route = Route::new(foreground());
     let watch = Watch::start();
     // Record first: the recognizer may still be loading its model, and takes the audio when it is ready.
@@ -329,11 +401,11 @@ fn dictate(
     let snippets = state.store.snippets().unwrap_or_default();
     // With auto-detect, the language is a guess until the recognizer has heard enough.
     let speech = state.speech();
-    let mut language = speech.likely().to_string();
-    let mut live = Live::new(&language, settings.cleanup, words.clone(), snippets.clone());
+    let mut language = plus::written(speech.likely()).to_string();
+    let mut live = Live::new(&language, settings.text_options(), words.clone(), snippets.clone());
     let mut outbox = Outbox::default();
     let mut shown = Preview::default();
-    let mut listening = state.recognizer.listen(speech, words.clone());
+    let mut listening = state.recognizer.listen(speech, words.clone(), settings.live_typing);
     let mut recording: Vec<f32> = Vec::new();
     let (mut mute, mut mute_tried) = (None, !settings.mute_others);
     let (mut heard, mut drawn, mut level) = (Instant::now(), Instant::now(), 0f32);
@@ -377,6 +449,7 @@ fn dictate(
             if settings.live_typing {
                 outbox.add(&settled);
             }
+            told.unsaved = unsaved(&route, &watch, all_heard(&update), &language, recording.len());
             let (settled, changing) = live.preview(&update);
             let preview = Preview { settled, changing };
             if preview != shown && !route.secret() {
@@ -385,6 +458,9 @@ fn dictate(
             }
         }
         follow(&mut route);
+        if route.secret() {
+            told.unsaved = None;
+        }
         // Modifier keys held for push to talk are released for the system, so that the text can go in meanwhile, and
         // so that clicking a text box is not taken for another shortcut.
         if mode == Mode::Hold && !outbox.rest().is_empty() {
@@ -444,18 +520,36 @@ fn dictate(
         }
     };
     learn(&state, &listening, settings.auto_language, &mut live, &mut language, told);
-    let text = text::process(&raw, &language, settings.cleanup, &words, &snippets);
+    if listening.fell_back() && told.notice.is_empty() {
+        told.notice = NO_PLUS.into();
+    }
+    told.unsaved = unsaved(&route, &watch, raw.clone(), &language, recording.len());
+    let (text, enter) = text::process_ending(&raw, &language, settings.text_options(), &words, &snippets);
     // The next recording is likely to be in the same language.
     if settings.auto_language && !text.is_empty() {
-        *state.last.lock().unwrap() = Some(language.clone());
+        *state.last.locked() = listening.chosen().map(|c| c.language.clone());
     }
     let partly = outbox.inserted;
-    if text.is_empty() && !partly {
+    if text.is_empty() && !partly && !enter {
         return Err(nothing_heard(&recording).into());
     }
     let mut stop = || cancelled(commands, next);
     let class = route.finish(in_front(), watch.latest());
     let target = route.target();
+    // The finished text is what is kept from here on, and never a password.
+    told.unsaved = unsaved(&route, &watch, text.clone(), &language, recording.len());
+    // Only "press enter" was said.
+    if text.is_empty() && !partly {
+        if class == Class::Secret {
+            return Err("VoiceFlow doesn't press Enter in a password box. Press it yourself.".into());
+        }
+        let pressed = if enter_follows(class, Paste::Pasted) { press_enter(target, &mut stop) } else { Paste::NotSet };
+        return match pressed {
+            Paste::Pasted => Ok(Done::Pasted),
+            Paste::Cancelled => Ok(Done::Cancelled),
+            _ => Err("Didn't press Enter. Click a text box and try again.".into()),
+        };
+    }
     if partly {
         outbox.add(&live.finish(&raw));
     }
@@ -465,7 +559,7 @@ fn dictate(
         Delivery::Secret => {
             let _ = app.emit_to("bar", "preview", Preview::default());
             return match type_secret(missing, target, &mut stop) {
-                Paste::Pasted => Ok(Done::Pasted),
+                Paste::Pasted => telling_of_enter(Ok(Done::Pasted), enter),
                 Paste::Cancelled => Ok(Done::Cancelled),
                 _ => Err("Couldn't type into the password box. Click it and dictate again.".into()),
             };
@@ -477,17 +571,41 @@ fn dictate(
     if paste == Paste::Cancelled {
         return Ok(Done::Cancelled);
     }
+    // The text is in, so it is kept in History whether or not Enter can follow it.
+    let missed = enter && enter_missed(class, paste, || press_enter(target, &mut stop));
     let mut saved = true;
-    if !text.is_empty() {
+    // A line break asked for by itself is nothing to keep.
+    if !text.trim().is_empty() {
         let seconds = recording.len() as f64 / f64::from(audio::RATE);
         let audio = settings.keep_audio.then_some(&recording[..]);
         if let Err(e) = state.store.add_history(&text, &language, seconds, audio) {
-            eprintln!("history: {e}");
+            // Only SQLite's kind of failure: nothing of the text.
+            log::error("history", &format!("{:?}", e.sqlite_error_code()));
             saved = false;
         }
+        told.unsaved = None;
         let _ = app.emit("history", ());
     }
-    offering_copy(outcome(paste, partly, saved), class, text)
+    telling_of_enter(offering_copy(outcome(paste, partly, saved), class, text), missed)
+}
+
+/// Whether Enter may be pressed: only after text that is in the app. Not after a copy, not where there is no text box,
+/// such as on a button that Enter would press, and never in a password box.
+fn enter_follows(class: Class, paste: Paste) -> bool {
+    matches!(class, Class::Here | Class::Unsure) && paste == Paste::Pasted
+}
+
+/// Whether Enter was to follow text that went in, and didn't. `press` presses it. A cancel is the user's own doing.
+fn enter_missed(class: Class, paste: Paste, press: impl FnOnce() -> Paste) -> bool {
+    paste == Paste::Pasted && (!enter_follows(class, paste) || press() == Paste::NotSet)
+}
+
+/// A missed Enter is not to look like success.
+fn telling_of_enter(done: Result<Done, String>, missed: bool) -> Result<Done, String> {
+    match done {
+        Ok(Done::Pasted | Done::Check(_)) if missed => Err(NO_ENTER.into()),
+        done => done,
+    }
 }
 
 /// Why a recording gave no text.
@@ -501,10 +619,15 @@ fn nothing_heard(recording: &[f32]) -> &'static str {
     }
 }
 
+/// A retry that fell back to the small model must not replace what may be the big model's text.
+fn keeps_entry(fell_back: bool) -> Result<(), String> {
+    if fell_back { Err(NOT_RETRIED.into()) } else { Ok(()) }
+}
+
 /// Recognizes a saved recording again.
 pub fn retry(app: &AppHandle, id: i64) -> Result<(), String> {
     let state = app.state::<App>();
-    if *state.recording.lock().unwrap() {
+    if *state.recording.locked() {
         return Err("Finish the current dictation first".into());
     }
     let settings = state.settings();
@@ -517,10 +640,11 @@ pub fn retry(app: &AppHandle, id: i64) -> Result<(), String> {
             break text?;
         }
     };
-    let language = listening.chosen().map_or(speech.likely(), |c| &c.language);
+    keeps_entry(listening.fell_back())?;
+    let language = plus::written(listening.chosen().map_or(speech.likely(), |c| &c.language));
     let snippets = state.store.snippets().unwrap_or_default();
-    let text = text::process(&raw, language, settings.cleanup, &words, &snippets);
-    if text.is_empty() {
+    let text = text::process(&raw, language, settings.text_options(), &words, &snippets);
+    if text.trim().is_empty() {
         return Err("Didn't catch any words".into());
     }
     state.store.update_history(id, &text, language).map(|_| ()).map_err(|e| e.to_string())
@@ -529,6 +653,40 @@ pub fn retry(app: &AppHandle, id: i64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panic_in_a_dictation_is_an_error_and_what_was_heard_is_kept() {
+        let heard = || Unsaved { text: "hello".into(), language: "en".into(), seconds: 1.0 };
+        let mut kept = Vec::new();
+        let mut told = Told::default();
+        let broke = |told: &mut Told| {
+            told.unsaved = Some(heard());
+            panic!("a test panic");
+        };
+        let done = guarded(&mut told, broke, |u| {
+            kept.push(u);
+            true
+        });
+        assert_eq!((done, kept), (Err(BROKE_KEPT.to_string()), vec![heard()]));
+        // nothing heard, or History fails too: not said to be kept, and still no panic
+        let nothing = |_: &mut Told| panic!("a test panic");
+        assert_eq!(guarded(&mut told, nothing, |_| panic!("nothing to keep")), Err(BROKE.to_string()));
+        assert_eq!(guarded(&mut told, broke, |_| panic!("and History")), Err(BROKE.to_string()));
+        assert_eq!(guarded(&mut told, |_| Ok(Done::Pasted), |_| panic!("all is well")), Ok(Done::Pasted));
+    }
+
+    #[test]
+    fn everything_heard_is_joined_for_keeping() {
+        let piece = |text: &str| live::Piece { text: text.into(), join: false };
+        let update = Update { committed: vec![piece("one")], shown: vec![piece("two")], open: vec![piece("three")] };
+        assert_eq!(all_heard(&update), "one two three");
+    }
+
+    #[test]
+    fn a_retry_without_english_plus_leaves_the_entry_alone() {
+        assert!(keeps_entry(true).unwrap_err().contains("left as it was"));
+        assert_eq!(keeps_entry(false), Ok(()));
+    }
 
     #[test]
     fn each_mode_ends_its_own_way() {
@@ -551,6 +709,67 @@ mod tests {
         tx.send(Cmd::Abort).unwrap();
         assert!(!cancelled(&rx, &mut next));
         assert!(matches!(rx.try_recv(), Ok(Cmd::Abort)));
+    }
+
+    #[test]
+    fn neither_the_keys_nor_the_button_ends_what_the_other_began() {
+        assert_eq!(step(Mode::ButtonHold, &Cmd::ButtonHold(false)), Step::Finish);
+        for cmd in [Cmd::Hold(true), Cmd::Hold(false), Cmd::Abort, Cmd::ButtonHold(true)] {
+            assert_eq!(step(Mode::ButtonHold, &cmd), Step::Continue);
+        }
+        for held in [false, true] {
+            assert_eq!(step(Mode::Hold, &Cmd::ButtonHold(held)), Step::Continue);
+            assert_eq!(step(Mode::Toggle, &Cmd::ButtonHold(held)), Step::Continue);
+        }
+        assert_eq!(step(Mode::ButtonHold, &Cmd::Cancel), Step::Cancel); // Escape
+        assert_eq!(step(Mode::ButtonHold, &Cmd::Toggle), Step::Finish);
+    }
+
+    #[test]
+    fn the_buttons_actions_are_told_apart_from_the_keys() {
+        assert!(matches!(Cmd::from_button(Action::Start), Cmd::ButtonHold(true)));
+        assert!(matches!(Cmd::from_button(Action::Finish), Cmd::ButtonHold(false)));
+        assert!(matches!(Cmd::from_button(Action::HandsFree), Cmd::Toggle));
+        assert!(matches!(Cmd::from_button(Action::StopHandsFree), Cmd::Finish));
+    }
+
+    #[test]
+    fn a_button_held_while_the_last_text_is_written_starts_the_next() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut next = None;
+        tx.send(Cmd::ButtonHold(true)).unwrap();
+        tx.send(Cmd::ButtonHold(false)).unwrap();
+        assert!(!cancelled(&rx, &mut next));
+        assert!(matches!(next, Some(Cmd::ButtonHold(true))));
+        assert!(matches!(rx.try_recv(), Ok(Cmd::ButtonHold(false))));
+    }
+
+    #[test]
+    fn enter_follows_only_text_that_is_in_the_app() {
+        for class in [Class::Here, Class::Unsure] {
+            assert!(enter_follows(class, Paste::Pasted));
+            for paste in [Paste::Copied, Paste::NotSet, Paste::Cancelled] {
+                assert!(!enter_follows(class, paste));
+            }
+        }
+        assert!(!enter_follows(Class::Away, Paste::Pasted));
+        assert!(!enter_follows(Class::Secret, Paste::Pasted));
+    }
+
+    #[test]
+    fn a_missed_enter_is_not_called_done() {
+        let never = || panic!("Enter must not be pressed");
+        assert!(!enter_missed(Class::Here, Paste::Pasted, || Paste::Pasted));
+        assert!(enter_missed(Class::Here, Paste::Pasted, || Paste::NotSet));
+        assert!(!enter_missed(Class::Here, Paste::Pasted, || Paste::Cancelled));
+        assert!(enter_missed(Class::Away, Paste::Pasted, never));
+        assert!(!enter_missed(Class::Here, Paste::Copied, never)); // "Copied" says enough
+        for done in [Done::Pasted, Done::Check("Hello".into())] {
+            assert_eq!(telling_of_enter(Ok(done), true), Err(NO_ENTER.to_string()));
+        }
+        assert_eq!(telling_of_enter(Ok(Done::Pasted), false), Ok(Done::Pasted));
+        assert_eq!(telling_of_enter(Ok(Done::Copied), true), Ok(Done::Copied));
+        assert!(telling_of_enter(Err("History".into()), true).unwrap_err().contains("History"));
     }
 
     #[test]

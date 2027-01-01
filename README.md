@@ -16,7 +16,8 @@ needed.
 3. If the PC doesn't have Microsoft's WebView2, which most have, the installer downloads it.
 4. When VoiceFlow opens, click into any text box, hold Ctrl+Shift and speak.
 
-English, Russian and Ukrainian work right away, without internet. Other languages are downloaded when you choose them.
+English, Russian and Ukrainian work right away, without internet. Other languages are downloaded when you choose them,
+and so is [English Plus](#english-plus), a much more accurate English model (528 MB).
 
 To update, quit VoiceFlow from its icon near the clock and run the newer installer: history and settings are kept. To
 remove it, use Windows Settings > Apps. The uninstaller asks whether to delete your dictations and settings too.
@@ -52,6 +53,17 @@ With modifiers alone:
 - On a Mac (**not tested**) VoiceFlow needs the Accessibility permission for it, the same one pasting needs: System
   Settings > Privacy & Security > Accessibility, then quit and reopen VoiceFlow. Set System Settings > Keyboard >
   "Press 🌐 key to" to "Do Nothing", or macOS also opens the emoji picker or starts its own dictation.
+
+### A mouse button
+
+"Mouse button" in Settings makes the middle button or a side button (Back or Forward) a second push to talk, beside the
+keys. It is off by default. Hold it to talk, or double-click it for hands-free and click once to finish; a single click
+does nothing. Esc cancels.
+
+- On Windows the chosen button no longer does its usual job in other apps, such as Back in a browser. VoiceFlow watches
+  the mouse with a low-level hook only while a button is chosen, and records nothing. It doesn't see the button over
+  apps running as administrator. A side button that your mouse's own software turns into keys can't be chosen this way.
+- On a Mac (**not tested**) the button still does its usual job as well, and needs the same Accessibility permission.
 
 One dictation can be up to 20 minutes long. A cancelled dictation is not saved, and
 nothing more is inserted or copied. Starting a
@@ -101,6 +113,25 @@ is included, with Russian and Ukrainian. Auto-detect is at the top of the list.
 
 The same choice is in Settings, and the two stay in step.
 
+### English Plus
+
+English Plus, directly under English in both lists, is a bigger speech model that gets far more words right. The button
+then says "EN+".
+
+- It is a 528 MB download, once, and uses about 1 GB of memory while it works. The memory is given back after ten
+  minutes without a dictation, and when you choose another language. It is English only.
+- With "Type while I speak" on, it goes over what you have said again and again, and types the words that two passes in
+  a row agree on, and sooner a word that the small model heard the same: usually about 2 seconds behind your voice,
+  and longer after a pause. A word can still turn out
+  differently once more is heard; what was typed stays, and History has the final words. With typing off, and for Retry,
+  it writes the recording in pieces of at least about 9 seconds. Until then the bar can show words that aren't settled.
+- It works the processor hard while you speak.
+- With auto-detect, English is recognized with English Plus if you have ticked it under "Languages I speak".
+- Your dictionary's replacements apply, but it can't be told to listen for your words, as the small model can. Give a
+  word it gets wrong a "heard as" spelling.
+- If its file is missing or damaged, or it can't run, the small English model is used instead and the bar says so.
+- It is not offered on processors without AVX2, FMA, F16C and BMI2 (most made before 2013).
+
 ### Auto-detect
 
 VoiceFlow can find out at each dictation which of **your** languages you are speaking. The button then says "Auto".
@@ -123,7 +154,7 @@ On Windows, VoiceFlow looks at what has the keyboard while you dictate, and the 
 | What has the keyboard | While you speak | When you finish |
 | --- | --- | --- |
 | A text box | Your words are typed into it. The bar is small: cancel, waveform, time, finish | "Done" |
-| No text box (the desktop, a web page, a button, an app running as administrator, VoiceFlow's own window) | The bar shows the words; nothing is typed | All of it is copied: "Copied. Click a text box and press Ctrl+V." It stays on the clipboard |
+| No text box (the desktop, a web page, a button, an app running as administrator, VoiceFlow's own window, other than the scratchpad) | The bar shows the words; nothing is typed | All of it is copied: "Copied. Click a text box and press Ctrl+V." It stays on the clipboard |
 | It can't tell (such as a spreadsheet cell, or an app that doesn't say) | Typed as usual, and the bar shows the words too | "Done", with a **Copy** button for 4 seconds in case they didn't appear |
 | A password box | Nothing is typed or shown | Typed in, never copied. Nothing is kept in History and no recording is saved |
 
@@ -138,7 +169,9 @@ On Windows, VoiceFlow looks at what has the keyboard while you dictate, and the 
   only while you dictate. Asking makes Chromium-based apps switch their accessibility support on.
 - On a Mac this is not done yet: it always types and shows the words, and offers **Copy**.
 
-The words are typed a few words behind your voice: the last ones wait until the recognizer is sure of them. This works
+The words are typed a little behind your voice, usually about a second: each waits until the recognizer has heard it
+the same way three times running, and the last words of a sentence come when you pause. English Plus takes longer (see
+[English Plus](#english-plus)). This works
 hands-free, while you hold modifiers alone on Windows, and with Fn on a Mac. On Windows, VoiceFlow first tells the
 system that the keys you hold are up, so that typing doesn't trigger shortcuts. A push-to-talk shortcut with modifiers
 and a main key, such as Ctrl+Shift+Space, inserts the words when you let go, and so do modifiers other than Fn on a Mac;
@@ -157,10 +190,94 @@ latest".
   password box line breaks become spaces.
 - Cancelling keeps what was already typed. Nothing is added to History or the clipboard.
 
+## Correcting a dictation
+
+Press **Edit** on a dictation in History to fix its text, then **Save** (Ctrl+Enter, or Cmd+Enter on a Mac). **Cancel**
+or Esc leaves it as it was. The recording stays, and **Retry** replaces the text as usual.
+
+When a change looks like a word that was heard wrong, such as a name, VoiceFlow asks below the dictation: "Always write
+“Raghunathan” instead of “Gunathan”?" Nothing is added to the dictionary unless you choose **Add to dictionary**. Since
+a dictionary word applies to every later dictation, it asks only when fairly sure: not for ordinary words ("there" and
+"their"), punctuation, numbers or rewrites, and at most three times for one edit. It can still be wrong, so read before
+you add; a word can be removed in the Dictionary tab. The list of ordinary words is English, so in other languages it
+asks less often, and not at all for languages written without spaces, such as Chinese, Japanese and Thai.
+
+Languages whose script has no capital letters, such as Hindi and Tamil, get no suggestions. Nor does a word of three
+letters or fewer, a phrase of ordinary words only ("read me"), or a change of capitals without one inside the word
+("settings" to "Settings"). You can add any of these words by hand in the Dictionary tab.
+
+**Other apps are never read.** VoiceFlow only compares the text before and after an edit you make in History. It does
+not see corrections you make where the text was typed. Turn the questions off with "Suggest words from my corrections"
+in Settings.
+
+## Scratchpad
+
+The Scratchpad tab holds plain-text notes, for when you don't want to write into another app. Click in a note and type,
+or dictate as anywhere else: push to talk, hands-free, the pill and "Paste last" all work there. Text goes into
+VoiceFlow only while the note's text has the focus, never into its search box or settings. History keeps each dictation
+as usual.
+
+Notes are saved by themselves, shortly after you stop typing and when you leave the note or the window. If saving fails,
+the page says so and keeps your text while VoiceFlow runs. "Delete all" in Settings deletes history, not notes.
+
+## Statistics
+
+The Statistics tab shows the words you dictated today, this week (from Monday) and in total, the number of dictations,
+your speaking speed, the days in a row with a dictation, the time saved against typing at 40 words a minute, and a chart
+of the last 14 days. It is counted on your computer from History when you open the page: nothing extra is recorded, and
+deleting dictations lowers the numbers. Password box dictations are not in History, so they don't count.
+
+- Words are what stands between spaces; list markers don't count. In Chinese and Japanese each character counts as a
+  word, and in Thai, Lao, Khmer and Burmese about four characters do, so these numbers are rough.
+- Speaking speed is over the whole recording, pauses included. Dictations without a length, or faster than 400 words a
+  minute (such as a long snippet), are left out of the speed and the time saved.
+
+## Smart formatting
+
+In English, VoiceFlow writes some things the way you mean them:
+
+| You say | You get |
+| --- | --- |
+| "Let's meet on Thursday, no, I meant Friday" | Let's meet on Friday |
+| "Things to buy. Bullet point milk. Bullet point eggs." | A bulleted list |
+| "First, open the app. Second, click Settings." | A numbered list |
+| "Hi Sam. New line. Thanks for the update." | A line break ("new paragraph" leaves an empty line) |
+
+Corrections work for days, dates, times, numbers in figures, and names after "I mean". When VoiceFlow isn't sure, it
+leaves your words as they are. A short pause before and after "new line" and "bullet point" helps it. While text is
+typed as you speak, words that may still change wait a moment: after "First," up to about 17 words.
+
+The speech models often mishear "bullet point", especially said quickly:
+
+- "Bullet points" and a few usual mishearings (such as "brief point" or "Gillette pawn") count too, at the start of a
+  sentence or where a second item follows. In an ordinary sentence they stay as they are ("Bullet points are useful",
+  "charts, bullet points, and photos").
+- A dictation can end with the command, set off by a pause, or be only it: "bullet point" starts a list item ("- "), "new line" and "new
+  paragraph" start a new line. Speak the item in your next dictation.
+- With English Plus, where the small model heard "bullet point", "new line" or "new paragraph", that is what is written.
+
+You can turn this off in Settings.
+
+### Press Enter
+
+Turn on "Press Enter when I say so" (off by default, English only) and end a dictation with "press enter": the words
+are left out, and Enter is pressed once the text is in, which sends a chat message. Said alone, it just presses Enter.
+Elsewhere in a dictation the words stay, and so they do in a question ("Should I press enter?"), after "don't",
+"not", "never", "should" or "can" in the same sentence, when "to", "I", "you" or "we" runs straight into them ("When
+you press enter", but "Thank you, press enter" and "see you press enter" do press it), and across two sentences ("in
+the press. Enter."). A snippet of your own called "press enter" comes first. Note that a sentence
+which happens to end with "... then press enter" presses it too.
+
+Enter is pressed only when the text went into the app: not when it was copied instead, not after a cancel, and never in
+a password box. If the text went in but Enter couldn't be pressed, the bar says so. History keeps the text without the words, and Retry never presses Enter.
+
 ## Run it
 
 You need Node.js 24, Rust (1.101 or newer) with `rustfmt` and `clippy`, and Tauri's
-[system requirements](https://tauri.app/start/prerequisites/) (on Windows: the MSVC build tools and WebView2).
+[system requirements](https://tauri.app/start/prerequisites/) (on Windows: the MSVC build tools and WebView2). You also
+need [CMake](https://cmake.org/download/) on your `PATH`, which builds the engine of English Plus
+([transcribe.cpp](https://github.com/handy-computer/transcribe.cpp)) from source. The processor instructions it is built
+for are set in `.cargo/config.toml`.
 
 ```sh
 npm install
@@ -202,11 +319,18 @@ This makes an installer (NSIS on Windows, a disk image on macOS 13.3 or newer). 
 ## Privacy
 
 - Audio and text stay on your computer. There are no accounts, analytics or remote fonts.
-- VoiceFlow goes online only to download a language you choose, from tinyasr's repository on GitHub. The file is
-  checked against its SHA-256. English, Russian and Ukrainian are included.
-- History, the dictionary, snippets and settings are kept in the app's local data folder
+- VoiceFlow goes online only to download a language you choose, from tinyasr's repository on GitHub, or English Plus
+  from Hugging Face. The file is checked against its SHA-256. English, Russian and Ukrainian are included.
+- History, the dictionary, snippets, notes and settings are kept in the app's local data folder
   (`%LOCALAPPDATA%\app.voiceflow.local` on Windows). Recordings are deleted after 14 days; turn them off in Settings
   if you don't want them at all.
+- Errors and crashes are written to a small log, `voiceflow.log`, in the same folder, so that a problem can be
+  reported: the time, the versions of VoiceFlow and of your system, and what failed. Never what you said or wrote, your
+  dictionary or snippets, or the names of your apps, windows or files. It is kept to 256 KB, with one older file, and
+  never sent anywhere. "Show log" in Settings, under Privacy, opens its folder.
+- If the history or settings file is found damaged at startup, VoiceFlow says so, keeps the old file under another name
+  (with "damaged" in it, as are its recordings) and starts a new one. Delete those copies yourself: they don't expire,
+  and "Delete all" leaves them.
 - Text typed while you speak does not touch the clipboard. Text inserted when you finish is pasted through it. On
   Windows it is kept out of clipboard sync, but it can still appear in your local clipboard history (Win+V). On a Mac, Universal Clipboard may share it with your other Apple devices.
 
@@ -224,3 +348,7 @@ authors. It is built on:
   licence). It is a small Whisper-tiny style encoder ([Whisper](https://github.com/openai/whisper) is by OpenAI, MIT
   License).
 - [Silero VAD](https://github.com/snakers4/silero-vad) finds the speech in a recording. MIT License.
+- English Plus is [Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) by Cohere
+  (Apache License 2.0), in [handy-computer's GGUF file](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf).
+- [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) runs it, on [ggml](https://github.com/ggml-org/ggml).
+  Both MIT License.

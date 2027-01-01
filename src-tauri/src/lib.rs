@@ -1,22 +1,30 @@
 mod audio;
 mod auto;
 mod bar;
+mod button;
 mod dictation;
 mod downloads;
 mod engine;
 mod focus;
 mod hold;
 mod keyboard;
+mod learn;
 mod live;
+mod lock;
+mod log;
 mod platform;
+mod plus;
 mod route;
+mod smart;
 mod spot;
+mod stats;
 mod store;
 mod text;
 
 use dictation::Cmd;
 use downloads::Downloads;
 use engine::{Dirs, Pack, Recognizer, Speech};
+use lock::Locked;
 use platform::Clipboard;
 use serde::Serialize;
 use std::{
@@ -24,12 +32,13 @@ use std::{
     sync::{Mutex, atomic::AtomicBool, mpsc},
     time::{Duration, Instant},
 };
-use store::{Entry, Settings, Store};
+use store::{Entry, Note, Settings, Store};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalSize, State, WebviewWindowBuilder, WindowEvent,
     ipc::Response,
     menu::{MenuBuilder, MenuItemBuilder},
     tray::TrayIconBuilder,
+    webview::PageLoadEvent,
 };
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
@@ -54,15 +63,17 @@ pub struct App {
     last: Mutex<Option<String>>,
     /// The user has been told that auto-detect doesn't work.
     warned: AtomicBool,
+    /// What was found to be damaged at startup, for the window to show.
+    notice: Option<String>,
 }
 
 impl App {
     fn settings(&self) -> Settings {
-        self.settings.lock().unwrap().clone()
+        self.settings.locked().clone()
     }
     /// The model is on the computer and, as far as is known, sound.
     fn installed(&self, pack: &Pack) -> bool {
-        self.dirs.find(&pack.file).is_some() && !self.downloads.lock().unwrap().damaged(&pack.file)
+        self.dirs.find(&pack.file).is_some() && !self.downloads.locked().damaged(&pack.file)
     }
     /// Whether `language`'s model is here.
     fn ready(&self, language: &str) -> bool {
@@ -77,7 +88,7 @@ impl App {
     /// What the next recording may be in.
     fn speech(&self) -> Speech {
         let settings = self.settings();
-        let last = self.last.lock().unwrap().clone();
+        let last = self.last.locked().clone();
         speech(&settings, last.as_deref().unwrap_or(&settings.language), |l| self.ready(l))
     }
     /// Loads what the next dictation is likely to need.
@@ -85,7 +96,7 @@ impl App {
         self.recognizer.warm(&self.speech());
     }
     fn send(&self, cmd: Cmd) {
-        let _ = self.commands.lock().unwrap().send(cmd);
+        let _ = self.commands.locked().send(cmd);
     }
 }
 
@@ -169,12 +180,13 @@ fn parse_shortcuts(s: &Settings) -> Reply<(u8, [Option<Shortcut>; 4])> {
 fn register(app: &AppHandle, s: &Settings) -> Reply<[bool; 4]> {
     let (modifiers, shortcuts) = parse_shortcuts(s)?;
     let state = app.state::<App>();
-    let recording = state.recording.lock().unwrap();
+    let recording = state.recording.locked();
     let keys = app.global_shortcut();
     let _ = keys.unregister_all();
     // A watcher that couldn't start is not another app's doing: `startup_problem` says what to do.
     let worked = shortcuts.map(|shortcut| shortcut.is_none_or(|shortcut| keys.register(shortcut).is_ok()));
     platform::watch_for(modifiers);
+    platform::watch_button(button::code(&s.mouse_button).unwrap_or(button::OFF));
     if *recording {
         let _ = keys.register("Escape");
     }
@@ -191,7 +203,7 @@ fn newly_taken<'a>(old: &Settings, new: &'a Settings, worked: [bool; 4]) -> Opti
 /// Registers Escape for as long as a dictation is being recorded.
 fn set_recording(app: &AppHandle, on: bool) {
     let state = app.state::<App>();
-    let mut recording = state.recording.lock().unwrap();
+    let mut recording = state.recording.locked();
     *recording = on;
     let keys = app.global_shortcut();
     let _ = if on { keys.register("Escape") } else { keys.unregister("Escape") };
@@ -205,7 +217,7 @@ fn quit_app(app: AppHandle) {
         bar::end_list_now(&app);
         state.send(Cmd::Cancel);
         let end = Instant::now() + Duration::from_secs(2);
-        while *state.recording.lock().unwrap() && Instant::now() < end {
+        while *state.recording.locked() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(20));
         }
         app.exit(0);
@@ -328,9 +340,10 @@ fn can_speak(language: &str, installed: impl Fn(&Pack) -> bool) -> Reply {
 /// Saves everything but the choice of languages.
 #[tauri::command(async)]
 fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Reply {
-    let writing = app.writing.lock().unwrap();
+    let writing = app.writing.locked();
     let old = app.settings();
     let settings = keeping_speech(settings, &old);
+    button::code(&settings.mouse_button).ok_or("Unknown mouse button")?;
     let worked = register(&handle, &settings)?;
     let undo = |error: String| {
         let _ = register(&handle, &old);
@@ -345,7 +358,7 @@ fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Repl
         changed.map_err(|_| undo("Couldn't change whether VoiceFlow starts when you sign in".into()))?;
     }
     app.store.save_settings(&settings).map_err(undo)?;
-    *app.settings.lock().unwrap() = settings.clone();
+    *app.settings.locked() = settings.clone();
     app.warm();
     let _ = handle.emit("settings", settings);
     drop(writing);
@@ -357,7 +370,7 @@ fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Repl
 fn apply_speech(handle: &AppHandle, settings: Settings) -> Reply {
     let app = handle.state::<App>();
     app.store.save_settings(&settings)?;
-    *app.settings.lock().unwrap() = settings.clone();
+    *app.settings.locked() = settings.clone();
     app.warm();
     let _ = handle.emit("settings", settings);
     Ok(())
@@ -366,7 +379,7 @@ fn apply_speech(handle: &AppHandle, settings: Settings) -> Reply {
 /// Changes what is known about downloads and tells both windows.
 fn downloads_changed<T>(handle: &AppHandle, change: impl FnOnce(&mut Downloads) -> T) -> T {
     let app = handle.state::<App>();
-    let mut downloads = app.downloads.lock().unwrap();
+    let mut downloads = app.downloads.locked();
     let out = change(&mut downloads);
     let _ = handle.emit("downloads", &*downloads);
     out
@@ -375,9 +388,9 @@ fn downloads_changed<T>(handle: &AppHandle, change: impl FnOnce(&mut Downloads) 
 /// Switches to a language whose model is here. A download still running no longer changes it afterwards.
 #[tauri::command(async)]
 fn set_language(handle: AppHandle, app: State<App>, language: String) -> Reply {
-    let writing = app.writing.lock().unwrap();
+    let writing = app.writing.locked();
     can_speak(&language, |p| app.installed(p))?;
-    *app.last.lock().unwrap() = None;
+    *app.last.locked() = None;
     apply_speech(&handle, chosen_by_hand(app.settings(), &language))?;
     downloads_changed(&handle, Downloads::chosen);
     drop(writing);
@@ -389,7 +402,7 @@ fn set_language(handle: AppHandle, app: State<App>, language: String) -> Reply {
 /// adds its language when it is done.
 #[tauri::command(async)]
 fn set_auto(handle: AppHandle, app: State<App>) -> Reply {
-    let writing = app.writing.lock().unwrap();
+    let writing = app.writing.locked();
     let settings = Settings { auto_language: true, ..app.settings() };
     if !can_detect(&settings, |l| app.ready(l)) {
         return Err("Add another language you speak first".into());
@@ -402,7 +415,7 @@ fn set_auto(handle: AppHandle, app: State<App>) -> Reply {
 
 #[tauri::command(async)]
 fn set_spoken(handle: AppHandle, app: State<App>, language: String, spoken: bool) -> Reply {
-    let writing = app.writing.lock().unwrap();
+    let writing = app.writing.locked();
     if spoken {
         can_speak(&language, |p| app.installed(p))?;
     }
@@ -414,7 +427,7 @@ fn set_spoken(handle: AppHandle, app: State<App>, language: String, spoken: bool
 
 #[tauri::command(async)]
 fn downloads(app: State<App>) -> Downloads {
-    app.downloads.lock().unwrap().clone()
+    app.downloads.locked().clone()
 }
 
 /// Frees the shortcuts while the user records a new one, so pressing the old one doesn't start a dictation.
@@ -423,6 +436,7 @@ fn pause_shortcuts(handle: AppHandle, app: State<App>, paused: bool) {
     if paused {
         let _ = handle.global_shortcut().unregister_all();
         platform::watch_for(0);
+        platform::watch_button(button::OFF);
     } else {
         let _ = register(&handle, &app.settings());
         bar::changed(&handle);
@@ -448,7 +462,7 @@ fn packs(app: State<App>) -> Vec<PackInfo> {
     let info = |p: &Pack| PackInfo {
         installed: app.installed(p),
         bundled: app.dirs.bundled.join(&p.file).is_file(),
-        damaged: app.downloads.lock().unwrap().damaged(&p.file),
+        damaged: app.downloads.locked().damaged(&p.file),
         pack: p.clone(),
     };
     engine::packs().iter().map(info).collect()
@@ -474,21 +488,28 @@ fn download_pack(handle: AppHandle, app: State<App>, file: String, language: Str
 fn download(handle: &AppHandle, pack: &'static Pack) {
     let app = handle.state::<App>();
     let mut shown = 0;
-    let result = app.dirs.download(pack, |done| {
-        let percent = (done * 100 / pack.bytes).min(100) as u8;
-        if percent > shown {
-            shown = percent;
-            downloads_changed(handle, |d| d.progress(&pack.file, percent));
-        }
+    // A panic must not leave the model "downloading" for ever.
+    let mut result = Err("Couldn't download. Try again.".to_string());
+    log::survive("download", || {
+        result = app.dirs.download(pack, |done| {
+            let percent = (done * 100 / pack.bytes).min(100) as u8;
+            if percent > shown {
+                shown = percent;
+                downloads_changed(handle, |d| d.progress(&pack.file, percent));
+            }
+        });
     });
+    if let Err(e) = &result {
+        log::error("download", e);
+    }
     {
         // Held from deciding to switch until switched, so that a choice made meanwhile isn't undone.
-        let _writing = app.writing.lock().unwrap();
+        let _writing = app.writing.locked();
         let wanted = downloads_changed(handle, |d| d.finish(&pack.file, result, &pack.langs));
         if let Some(language) = wanted
             && let Err(e) = apply_speech(handle, downloaded(app.settings(), &language))
         {
-            eprintln!("language: {e}");
+            log::error("language", &e);
         }
     }
     // The model of the chosen language may just have arrived again.
@@ -498,20 +519,24 @@ fn download(handle: &AppHandle, pack: &'static Pack) {
 
 #[tauri::command(async)]
 fn remove_pack(handle: AppHandle, app: State<App>, file: String) -> Reply {
-    let writing = app.writing.lock().unwrap();
+    let writing = app.writing.locked();
     let pack = engine::packs().iter().find(|p| p.file == file).ok_or("Unknown model")?;
     let old = app.settings();
     if !old.auto_language && pack.langs.contains(&old.language) {
         return Err("Choose another language first".into());
     }
-    std::fs::remove_file(app.dirs.downloaded.join(&pack.file)).map_err(text_of)?;
+    if pack.is_plus() {
+        app.recognizer.free_plus();
+    }
+    std::fs::remove_file(app.dirs.downloaded.join(&pack.file))
+        .map_err(|_| "Couldn't remove the model. Try again in a moment.")?;
     downloads_changed(&handle, |d| d.set_damaged(&pack.file, false));
     // Its languages can't be spoken any more, unless another model that is here has them too.
     let gone: Vec<&String> = pack.langs.iter().filter(|l| !app.ready(l)).collect();
     let is_gone = |l: &str| gone.iter().any(|g| *g == l);
     let settings = without(old.clone(), is_gone, |l| app.ready(l));
     if settings != old {
-        app.last.lock().unwrap().take_if(|l| is_gone(l));
+        app.last.locked().take_if(|l| is_gone(l));
         apply_speech(&handle, settings)?;
         drop(writing);
         bar::changed(&handle);
@@ -529,9 +554,39 @@ fn delete_history(app: State<App>, id: i64) -> Reply {
     app.store.delete_history(id).map_err(text_of)
 }
 
+/// Saves a dictation as the user corrected it, and says which words the change suggests for the dictionary.
+#[tauri::command(async)]
+fn edit_history(app: State<App>, id: i64, text: String) -> Reply<Vec<learn::Offer>> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("A dictation can't be empty. Use Delete to remove it.".into());
+    }
+    let old = app
+        .store
+        .edit_history(id, text)
+        .map_err(|_| "Couldn't save your change. Try again.")?
+        .ok_or("This dictation has been deleted")?;
+    if !app.settings().learn_words {
+        return Ok(Vec::new());
+    }
+    // The change is saved: without the dictionary there is only nothing to suggest.
+    Ok(app.store.words().map_or(Vec::new(), |words| learn::offers(&old.text, text, &old.language, &words)))
+}
+
 #[tauri::command(async)]
 fn clear_history(app: State<App>) -> Reply {
     app.store.clear_history().map_err(text_of)
+}
+
+/// `days` are the starts of the local days, the oldest first and today's last.
+#[tauri::command(async)]
+fn statistics(app: State<App>, days: Vec<i64>) -> Reply<stats::Stats> {
+    let failed = "Couldn't count your dictations. Open this screen again to retry.";
+    if days.is_empty() || !days.is_sorted() {
+        return Err(failed.into());
+    }
+    let spoken = app.store.spoken().map_err(|_| failed)?;
+    Ok(stats::count(&spoken, &days))
 }
 
 #[tauri::command(async)]
@@ -564,7 +619,7 @@ fn save_word(app: State<App>, word: Word) -> Reply {
     if word.word.trim().is_empty() {
         return Err("Enter a word".into());
     }
-    app.store.save_word(&word).map_err(text_of)
+    app.store.save_word(&word)
 }
 
 #[tauri::command(async)]
@@ -582,12 +637,41 @@ fn save_snippet(app: State<App>, snippet: Snippet) -> Reply {
     if snippet.trigger.trim().is_empty() || snippet.body.trim().is_empty() {
         return Err("Enter both the phrase and the text".into());
     }
-    app.store.save_snippet(&snippet).map_err(text_of)
+    app.store.save_snippet(&snippet)
 }
 
 #[tauri::command(async)]
 fn delete_snippet(app: State<App>, id: i64) -> Reply {
     app.store.delete_snippet(id).map_err(text_of)
+}
+
+#[tauri::command(async)]
+fn notes(app: State<App>) -> Reply<Vec<Note>> {
+    app.store.notes().map_err(|_| "Couldn't read your notes. Open this screen again to retry.".into())
+}
+
+/// An id of 0 adds a new one, which must have some text.
+#[tauri::command(async)]
+fn save_note(app: State<App>, id: i64, text: String) -> Reply<Note> {
+    if id == 0 && text.trim().is_empty() {
+        return Err("There is nothing to save yet".into());
+    }
+    let saved = app.store.save_note(id, &text)?;
+    saved.ok_or("This note has been deleted. Copy the text into a new note.".into())
+}
+
+#[tauri::command(async)]
+fn delete_note(app: State<App>, id: i64) -> Reply {
+    app.store.delete_note(id).map_err(|_| "Couldn't delete the note. Try again.".into())
+}
+
+/// The scratchpad's text area gained or lost the focus: dictated text may go into our window only while it has it.
+/// Not async: these run on the main thread, in the order the page sent them.
+#[tauri::command]
+fn scratchpad_focus(window: tauri::WebviewWindow, focused: bool) {
+    if window.label() == "main" {
+        platform::set_writing(focused);
+    }
 }
 
 #[tauri::command]
@@ -608,12 +692,18 @@ struct Problem {
 
 fn problem(handle: &AppHandle) -> Option<Problem> {
     let app = handle.state::<App>();
-    let _registering = app.recording.lock().unwrap();
+    let _registering = app.recording.locked();
     let keys = handle.global_shortcut();
     let settings = app.settings();
     let watched = hold::modifiers_only(&settings.hold_shortcut).is_some();
-    if watched && !platform::watcher_ready() {
-        let long = if cfg!(target_os = "macos") {
+    // A Mac's mouse is watched along with its keyboard, and needs the same permission.
+    let mouse = cfg!(target_os = "macos") && !settings.mouse_button.is_empty();
+    if (watched || mouse) && !platform::watcher_ready() {
+        let long = if mouse && !watched {
+            "To use the mouse button for push to talk, allow VoiceFlow in System Settings > Privacy & Security > \
+             Accessibility, then quit VoiceFlow and open it again."
+                .into()
+        } else if cfg!(target_os = "macos") {
             format!(
                 "To use {} for push to talk, allow VoiceFlow in System Settings > Privacy & Security > Accessibility, \
                  then quit VoiceFlow and open it again.",
@@ -631,10 +721,21 @@ fn problem(handle: &AppHandle) -> Option<Problem> {
     })
 }
 
-/// A shortcut problem found at startup, for the window to show.
+/// A damaged file or a shortcut problem found at startup, for the window to show.
 #[tauri::command(async)]
 fn startup_problem(handle: AppHandle) -> Option<String> {
-    problem(&handle).map(|p| p.long)
+    let notice = handle.state::<App>().notice.clone();
+    let all: Vec<String> = notice.into_iter().chain(problem(&handle).map(|p| p.long)).collect();
+    (!all.is_empty()).then(|| all.join(" "))
+}
+
+/// Shows the log file in its folder.
+#[tauri::command(async)]
+fn show_log() -> Reply {
+    let path = log::file().map_err(|_| "There is no log: VoiceFlow couldn't write one.")?;
+    platform::reveal(&path)
+        .then_some(())
+        .ok_or_else(|| format!("Couldn't open the folder. The log is at {}", path.display()))
 }
 
 /// Debug builds only: `VOICEFLOW_DATA_DIR` keeps a test run away from the user's data and lets it run beside their app.
@@ -655,6 +756,9 @@ pub fn run() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)));
     }
     builder
+        // We read no device events. Left on, tao registers for raw keyboard and mouse input, and Windows then doesn't
+        // call our low-level hooks while our own window is in front: no push to talk in the scratchpad.
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         .plugin(tauri_plugin_autostart::Builder::new().arg("--hidden").build())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -668,7 +772,10 @@ pub fn run() {
                 None => app.path().app_local_data_dir()?,
             };
             let dirs = Dirs { bundled: app.path().resource_dir()?.join("resources"), downloaded: data.join("models") };
-            let store = Store::open(&data)?;
+            // Nothing can be downloading yet.
+            dirs.remove_partial();
+            log::start(&data);
+            let (store, notice) = Store::start(&data)?;
             let _ = store.expire_audio();
             let settings = store.settings();
             let mut bar_window = bar::BarWindow::default();
@@ -679,7 +786,7 @@ pub fn run() {
             let recognizer = Recognizer::new(dirs.clone(), move |file, damaged| {
                 let (handle, file) = (reporting.clone(), file.to_string());
                 std::thread::spawn(move || {
-                    if handle.state::<App>().downloads.lock().unwrap().damaged(&file) != damaged {
+                    if handle.state::<App>().downloads.locked().damaged(&file) != damaged {
                         downloads_changed(&handle, |d| d.set_damaged(&file, damaged));
                         bar::changed(&handle);
                     }
@@ -698,6 +805,7 @@ pub fn run() {
                 writing: Mutex::default(),
                 last: Mutex::default(),
                 warned: AtomicBool::new(false),
+                notice: notice.clone(),
             });
             app.state::<App>().warm();
             for keys in settings.shortcuts() {
@@ -706,10 +814,17 @@ pub fn run() {
                 }
             }
             platform::watch_for(hold::modifiers_only(&settings.hold_shortcut).unwrap_or(0));
-            let commands = app.state::<App>().commands.lock().unwrap().clone();
-            platform::start_watcher(Box::new(move |action| {
-                let _ = commands.send(action.into());
-            }));
+            platform::watch_button(button::code(&settings.mouse_button).unwrap_or(button::OFF));
+            let commands = app.state::<App>().commands.locked().clone();
+            let clicks = commands.clone();
+            platform::start_watcher(
+                Box::new(move |action| {
+                    let _ = commands.send(action.into());
+                }),
+                Box::new(move |action| {
+                    let _ = clicks.send(Cmd::from_button(action));
+                }),
+            );
 
             let open = MenuItemBuilder::with_id("open", "Open VoiceFlow").build(app)?;
             let toggle = MenuItemBuilder::with_id("toggle", "Start or stop dictating").build(app)?;
@@ -730,7 +845,8 @@ pub fn run() {
             // state above exists. `--hidden` (start at sign-in) never shows the main window.
             let hidden = std::env::args().any(|a| a == "--hidden");
             for mut window in app.config().app.windows.clone() {
-                if hidden && window.label == "main" {
+                // Not hidden if there is something the user has to be told.
+                if hidden && window.label == "main" && notice.is_none() {
                     window.visible = false;
                     window.focus = false;
                 }
@@ -740,8 +856,10 @@ pub fn run() {
                 }
                 let built = builder.build()?;
                 #[cfg(windows)]
-                if built.label() == "bar" {
-                    platform::set_bar(built.hwnd()?.0 as usize);
+                match built.label() {
+                    "bar" => platform::set_bar(built.hwnd()?.0 as usize),
+                    "main" => platform::set_main(built.hwnd()?.0 as usize),
+                    _ => {}
                 }
                 #[cfg(not(windows))]
                 drop(built);
@@ -755,6 +873,13 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+            }
+        })
+        // A page that loads again has no text area with the focus, and won't say that it lost it. Hiding the window
+        // changes nothing: a hidden window is never in front, and the page is not told when it is shown again.
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main" && payload.event() == PageLoadEvent::Started {
+                platform::set_writing(false);
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -771,7 +896,9 @@ pub fn run() {
             set_spoken,
             history,
             delete_history,
+            edit_history,
             clear_history,
+            statistics,
             recording,
             retry,
             copy,
@@ -781,13 +908,18 @@ pub fn run() {
             snippets,
             save_snippet,
             delete_snippet,
+            notes,
+            save_note,
+            delete_note,
+            scratchpad_focus,
             dictate,
             fit_bar,
             bar_ready,
             drag_bar,
             open_list,
             close_list,
-            startup_problem
+            startup_problem,
+            show_log
         ])
         .run(tauri::generate_context!())
         .expect("VoiceFlow could not start");

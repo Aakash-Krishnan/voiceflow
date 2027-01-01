@@ -2,7 +2,9 @@
 //! turned that off. Everything that shows or places it runs on the main thread, one thing at a time, except dragging,
 //! which only moves it. The lock on [`BarWindow`] is never held while calling into a window.
 use crate::{
-    App, hold, keyboard, platform,
+    App, hold, keyboard,
+    lock::Locked,
+    log, platform,
     spot::{self, Area, Edge, Place},
 };
 use serde::Serialize;
@@ -88,7 +90,7 @@ pub fn state(app: &AppHandle) -> BarState {
     let state = app.state::<App>();
     let settings = state.settings();
     let problem = crate::problem(app).map(|p| p.short);
-    let edge = state.bar.lock().unwrap().place.edge;
+    let edge = state.bar.locked().place.edge;
     let (pill, shortcut, language) = (settings.always_show_bar, settings.hold_shortcut, settings.language);
     let (auto, spoken) = (settings.auto_language, settings.languages);
     BarState { pill, edge, shortcut, language, auto, spoken, problem }
@@ -107,7 +109,7 @@ fn update(app: &AppHandle) {
 
 /// The page has loaded.
 pub fn ready(app: &AppHandle) {
-    app.state::<App>().bar.lock().unwrap().ready = true;
+    app.state::<App>().bar.locked().ready = true;
     update(app);
 }
 
@@ -117,7 +119,7 @@ pub fn open_list(app: &AppHandle) {
     let Some(bar) = app.get_webview_window("bar") else { return };
     let state = app.state::<App>();
     let (busy, open) = {
-        let window = state.bar.lock().unwrap();
+        let window = state.bar.locked();
         (window.dictating.is_some() || window.dragging, window.list)
     };
     if busy {
@@ -130,7 +132,7 @@ pub fn open_list(app: &AppHandle) {
     static OPENED: AtomicU64 = AtomicU64::new(0);
     let id = OPENED.fetch_add(1, Ordering::Relaxed);
     let previous = platform::front_window().map(|(window, _)| window).filter(|&w| w != platform::bar());
-    state.bar.lock().unwrap().list = Some(List { id, previous });
+    state.bar.locked().list = Some(List { id, previous });
     let _ = bar.set_focusable(true);
     let had_it = platform::take_keyboard();
     if had_it {
@@ -144,7 +146,7 @@ pub fn open_list(app: &AppHandle) {
 /// Closes the list once the user has gone elsewhere: to another window, or clicking outside the bar.
 fn watch_list(app: AppHandle, id: u64, had_it: bool, previous: Option<usize>) {
     std::thread::spawn(move || {
-        let open = || app.state::<App>().bar.lock().unwrap().list.is_some_and(|l| l.id == id);
+        let open = || app.state::<App>().bar.locked().list.is_some_and(|l| l.id == id);
         let mut down = platform::button_down();
         while open() {
             std::thread::sleep(LIST_CHECK);
@@ -173,7 +175,8 @@ fn pointer_outside(app: &AppHandle) -> bool {
 /// was unless the user has moved on. Called on the main thread.
 pub fn end_list(app: &AppHandle) {
     let state = app.state::<App>();
-    let Some(list) = state.bar.lock().unwrap().list.take() else { return };
+    let Some(list) = state.bar.locked().list.take() else { return };
+    platform::done_with_keyboard();
     let Some(bar) = app.get_webview_window("bar") else { return };
     let _ = bar.emit("close-list", ());
     let has_it = platform::has_keyboard();
@@ -192,7 +195,7 @@ pub fn end_list(app: &AppHandle) {
 
 /// [`end_list`] from any other thread, returning once the keyboard is back, so that text can then be inserted.
 pub fn end_list_now(app: &AppHandle) {
-    if app.state::<App>().bar.lock().unwrap().list.is_none() {
+    if app.state::<App>().bar.locked().list.is_none() {
         return;
     }
     let (done, ended) = mpsc::channel();
@@ -214,15 +217,17 @@ pub fn watch(app: AppHandle) {
         let mut ready = app.state::<App>().model_ready();
         loop {
             std::thread::sleep(CHECK);
-            // A model can be deleted while VoiceFlow runs.
-            if ready != app.state::<App>().model_ready() {
-                ready = !ready;
-                crate::downloads_changed(&app, |_| {});
-                changed(&app);
-            }
-            if app.state::<App>().settings().always_show_bar {
-                update(&app);
-            }
+            log::survive("bar", || {
+                // A model can be deleted while VoiceFlow runs.
+                if ready != app.state::<App>().model_ready() {
+                    ready = !ready;
+                    crate::downloads_changed(&app, |_| {});
+                    changed(&app);
+                }
+                if app.state::<App>().settings().always_show_bar {
+                    update(&app);
+                }
+            });
         }
     });
 }
@@ -237,7 +242,7 @@ pub fn dictation_started(app: &AppHandle) {
             .ok()
             .and_then(|p| bar.monitor_from_point(p.x, p.y).ok().flatten())
             .or_else(|| bar.primary_monitor().ok().flatten());
-        handle.state::<App>().bar.lock().unwrap().dictating = screen.as_ref().map(Screen::from);
+        handle.state::<App>().bar.locked().dictating = screen.as_ref().map(Screen::from);
         match screen {
             Some(_) => apply(&handle),
             None => drop(bar.show()),
@@ -248,7 +253,7 @@ pub fn dictation_started(app: &AppHandle) {
 pub fn dictation_ended(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        handle.state::<App>().bar.lock().unwrap().dictating = None;
+        handle.state::<App>().bar.locked().dictating = None;
         apply(&handle);
     });
 }
@@ -268,7 +273,7 @@ fn target(app: &AppHandle, bar: &WebviewWindow, size: PhysicalSize<u32>) -> Opti
     let state = app.state::<App>();
     let pill = state.settings().always_show_bar;
     let (dictating, place) = {
-        let window = state.bar.lock().unwrap();
+        let window = state.bar.locked();
         (window.dictating, window.place.clone())
     };
     let screen = dictating.or_else(|| resting_screen(bar, &place))?;
@@ -285,7 +290,7 @@ fn apply(app: &AppHandle) {
     let Some(bar) = app.get_webview_window("bar") else { return };
     let state = app.state::<App>();
     let (ready, dragging, dictating) = {
-        let window = state.bar.lock().unwrap();
+        let window = state.bar.locked();
         (window.ready, window.dragging, window.dictating.is_some())
     };
     let pill = state.settings().always_show_bar;
@@ -318,7 +323,7 @@ pub fn fit(app: &AppHandle, size: PhysicalSize<u32>) {
     let Some(bar) = app.get_webview_window("bar") else { return };
     let dragged = {
         let window = app.state::<App>();
-        let window = window.bar.lock().unwrap();
+        let window = window.bar.locked();
         window.dragging && window.dictating.is_none()
     };
     // Size and position change in one step. While dragged, the pointer says where it is.
@@ -338,13 +343,21 @@ pub fn drag(app: &AppHandle) {
     }
     end_list_now(app);
     {
-        let mut window = state.bar.lock().unwrap();
+        let mut window = state.bar.locked();
         if window.dragging || window.dictating.is_some() {
             return;
         }
         window.dragging = true;
     }
-    let dictating = || state.bar.lock().unwrap().dictating.is_some();
+    // However this ends, also by a panic: a bar still held to be dragged would never be put in its place again.
+    struct Dropped<'a>(&'a AppHandle);
+    impl Drop for Dropped<'_> {
+        fn drop(&mut self) {
+            self.0.state::<App>().bar.locked().dragging = false;
+        }
+    }
+    let dropped = Dropped(app);
+    let dictating = || state.bar.locked().dictating.is_some();
     let end = Instant::now() + Duration::from_secs(60);
     while platform::button_down() && !dictating() && Instant::now() < end {
         if let (Ok(pointer), Ok(size)) = (bar.cursor_position(), bar.outer_size()) {
@@ -362,11 +375,11 @@ pub fn drag(app: &AppHandle) {
         let edge = spot::nearest(Screen::from(&monitor).work, pointer.x, pointer.y);
         let place = Place { edge, monitor: monitor.name().cloned() };
         if let Err(e) = state.store.save_bar_place(&place) {
-            eprintln!("bar position: {e}");
+            log::warn("bar position", &e);
         }
-        state.bar.lock().unwrap().place = place;
+        state.bar.locked().place = place;
     }
-    state.bar.lock().unwrap().dragging = false;
+    drop(dropped);
     changed(app);
 }
 

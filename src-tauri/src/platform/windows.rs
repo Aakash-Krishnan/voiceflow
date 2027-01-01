@@ -1,9 +1,14 @@
-use crate::spot::{self, Area};
+use super::BORROWING;
+use crate::{
+    keyboard,
+    spot::{self, Area},
+};
 use arboard::SetExtWindows;
 use enigo::Key;
+use std::{os::windows::process::CommandExt, sync::atomic::Ordering};
 use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow};
 use windows::Win32::{
-    Foundation::{HWND, RECT},
+    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Media::Audio::{Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender},
     System::{
         Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
@@ -13,11 +18,11 @@ use windows::Win32::{
         Input::KeyboardAndMouse::{
             GetAsyncKeyState, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
         },
-        Shell::{QUNS_PRESENTATION_MODE, SHQueryUserNotificationState},
+        Shell::{DefSubclassProc, QUNS_PRESENTATION_MODE, SHQueryUserNotificationState, SetWindowSubclass},
         WindowsAndMessaging::{
             GWL_STYLE, GetClassNameW, GetForegroundWindow, GetShellWindow, GetWindowLongW, GetWindowRect,
-            GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, SWP_NOACTIVATE, SWP_NOZORDER,
-            SetForegroundWindow, SetWindowPos, WS_CAPTION,
+            GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SWP_NOACTIVATE,
+            SWP_NOZORDER, SetForegroundWindow, SetWindowPos, WA_INACTIVE, WM_ACTIVATE, WM_APP, WS_CAPTION,
         },
     },
 };
@@ -78,6 +83,48 @@ pub fn set_bounds(window: &WebviewWindow, at: PhysicalPosition<i32>, size: Physi
     let _ = unsafe { SetWindowPos(HWND(handle.0), None, at.x, at.y, width as i32, height as i32, flags) };
 }
 
+/// Posted by the bar to itself: give the keyboard back to the window in `wparam`.
+const GIVE_BACK: u32 = WM_APP + 0x56;
+
+/// Keeps a click on the bar from taking the keyboard from our own window. Not being focusable is enough only while
+/// another app is in front, and so would answering `WM_MOUSEACTIVATE`: the web view asks for the focus itself.
+pub fn give_back_after_clicks(bar: usize) {
+    // SAFETY: called on the thread that made the window, and the procedure lives as long as the program.
+    let _ = unsafe { SetWindowSubclass(HWND(bar as *mut _), Some(bar_procedure), 1, 0) };
+}
+
+unsafe extern "system" fn bar_procedure(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    let borrowing = || BORROWING.load(Ordering::Acquire);
+    if message == WM_ACTIVATE
+        && wparam.0 & 0xFFFF != WA_INACTIVE as usize
+        && let Some(from) = keyboard::taken_by_a_click(borrowing(), lparam.0 as usize)
+    {
+        // Afterwards: the activation is still going on.
+        // SAFETY: the window is the one this message is for.
+        let _ = unsafe { PostMessageW(Some(window), GIVE_BACK, WPARAM(from), LPARAM(0)) };
+    }
+    if message == GIVE_BACK {
+        // Not to a window that has been closed to the tray or minimized meanwhile.
+        let from = HWND(wparam.0 as *mut _);
+        // SAFETY: a handle that is gone is reported by these calls.
+        let shown = unsafe { IsWindowVisible(from).as_bool() && !IsIconic(from).as_bool() };
+        // SAFETY: no preconditions.
+        if shown && !borrowing() && unsafe { GetForegroundWindow() } == window {
+            set_foreground(wparam.0);
+        }
+        return LRESULT(0);
+    }
+    // SAFETY: passes on the arguments this procedure was given.
+    unsafe { DefSubclassProc(window, message, wparam, lparam) }
+}
+
 /// Brings the bar's window to the front, so that it can be typed in. Windows may refuse.
 pub fn take_keyboard(bar: usize) -> bool {
     set_foreground(bar)
@@ -125,6 +172,40 @@ pub fn front_window() -> Option<(usize, bool)> {
         GetWindowThreadProcessId(window, Some(&mut process));
         (!window.is_invalid()).then_some((window.0 as usize, process == std::process::id()))
     }
+}
+
+/// The system's version. Asked of `RtlGetVersion`, which, unlike the documented call, gives it whatever the program's
+/// manifest says.
+pub fn os_version() -> String {
+    /// `OSVERSIONINFOW`.
+    #[repr(C)]
+    struct Version {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform: u32,
+        service_pack: [u16; 128],
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(version: *mut Version) -> i32;
+    }
+    let size = size_of::<Version>() as u32;
+    let mut version = Version { size, major: 0, minor: 0, build: 0, platform: 0, service_pack: [0; 128] };
+    // SAFETY: the structure is laid out as the call expects, has its size set and is valid for writing.
+    if unsafe { RtlGetVersion(&mut version) } != 0 {
+        return "Windows".into();
+    }
+    format!("Windows {}.{}.{}", version.major, version.minor, version.build)
+}
+
+/// Shows the file in Explorer.
+pub fn reveal(file: &std::path::Path) -> bool {
+    // Explorer reads its command line its own way: the quotes go around the path only.
+    let select = format!("/select,\"{}\"", file.display());
+    // Its exit code says nothing.
+    std::process::Command::new("explorer.exe").raw_arg(select).spawn().is_ok()
 }
 
 pub struct Mute(IAudioEndpointVolume);

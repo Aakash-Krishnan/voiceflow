@@ -35,6 +35,53 @@ test("typing while speaking can be turned off", async ({ page }) => {
   await lastCall(page, "save_settings").toMatchObject({ settings: { live_typing: false } });
 });
 
+test("smart formatting is on, and can be turned off", async ({ page }) => {
+  await open(page);
+  await tab(page, "Settings");
+  const toggle = page.getByRole("switch", { name: "Smart formatting" });
+  await expect(toggle).toBeChecked();
+  await expect(page.getByText("Say “bullet point”, “new line” or “no, I meant Friday” and it is written that way. English only.")).toBeVisible();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await lastCall(page, "save_settings").toMatchObject({ settings: { smart_format: false, cleanup: true } });
+});
+
+test("a mouse button can be chosen for push to talk, and turned off again", async ({ page }) => {
+  await open(page);
+  await tab(page, "Settings");
+  const select = page.getByRole("combobox", { name: "Mouse button" });
+  await expect(select).toHaveValue("");
+  await expect(select.getByRole("option")).toHaveText(["Off", "Middle button", "Back button", "Forward button"]);
+  await expect(page.getByText("The button then no longer does its usual job.")).toBeVisible();
+  await select.selectOption("back");
+  await lastCall(page, "save_settings").toMatchObject({ settings: { mouse_button: "back", hold_shortcut: "Ctrl+Shift" } });
+  await expect(select).toHaveValue("back");
+  await select.selectOption("Off");
+  await lastCall(page, "save_settings").toMatchObject({ settings: { mouse_button: "" } });
+});
+
+test("pressing Enter by voice is off, and can be turned on", async ({ page }) => {
+  await open(page);
+  await tab(page, "Settings");
+  const toggle = page.getByRole("switch", { name: "Press Enter when I say so" });
+  await expect(toggle).not.toBeChecked();
+  await expect(page.getByText("End with “press enter” and Enter is pressed after the text")).toBeVisible();
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await lastCall(page, "save_settings").toMatchObject({ settings: { press_enter: true, smart_format: true } });
+});
+
+test("suggesting words from corrections is on, and can be turned off", async ({ page }) => {
+  await open(page);
+  await tab(page, "Settings");
+  const toggle = page.getByRole("switch", { name: "Suggest words from my corrections" });
+  await expect(toggle).toBeChecked();
+  await expect(page.getByText("Only edits made there are looked at.")).toBeVisible();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await lastCall(page, "save_settings").toMatchObject({ settings: { learn_words: false, cleanup: true } });
+});
+
 test("a new shortcut is recorded while the old ones are paused", async ({ page }) => {
   await open(page);
   await tab(page, "Settings");
@@ -90,6 +137,12 @@ test("a shortcut with a main key says that typing waits", async ({ page }) => {
 test.describe("on a Mac", () => {
   test.use({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15" });
 
+  test("a mouse button is said to keep its usual job", async ({ page }) => {
+    await open(page);
+    await tab(page, "Settings");
+    await expect(page.getByText("It still does its usual job as well.")).toBeVisible();
+  });
+
   test("Fn is offered, since the page can't record it", async ({ page }) => {
     await open(page);
     await tab(page, "Settings");
@@ -129,6 +182,16 @@ test("a rejected shortcut says why and keeps the old one", async ({ page }) => {
 test("a shortcut that was taken at startup is pointed out", async ({ page }) => {
   await open(page, { startupProblem: "Another app is already using Ctrl+Shift+Space." });
   await expect(page.getByRole("alert")).toContainText("Another app is already using");
+});
+
+test("the log can be shown, and its place is said if it can't", async ({ page }) => {
+  await open(page);
+  await tab(page, "Settings");
+  await page.getByRole("button", { name: "Show log" }).click();
+  await lastCall(page, "show_log").toBeDefined();
+  await fail(page, "show_log", "Couldn't open the folder. The log is at C:\\data\\voiceflow.log");
+  await page.getByRole("button", { name: "Show log" }).click();
+  await expect(page.getByText("The log is at")).toBeVisible();
 });
 
 test("a language that needs a download shows progress, then is chosen", async ({ page }) => {

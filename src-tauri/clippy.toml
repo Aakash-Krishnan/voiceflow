@@ -1,0 +1,2 @@
+# Tests may unwrap: there a panic is a failure that says where.
+allow-unwrap-in-tests = true

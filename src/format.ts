@@ -1,5 +1,9 @@
 import type { Pack } from "./api";
 
+/** The bigger English model, chosen like a language. Rust treats what is dictated in it as English. */
+export const PLUS = "en-plus";
+export const plusNote = "More accurate than English. English only, and uses about 1 GB of memory.";
+
 export const isMac = typeof navigator !== "undefined" && navigator.userAgent.includes("Mac");
 
 /** "Ctrl+Shift+Space" as the key names on this keyboard. */
@@ -47,6 +51,7 @@ export function languageOptions(packs: readonly Pack[]) {
 
 /** A language's name in that language, such as "Deutsch", or null if there is none to be had. */
 export function ownName(code: string): string | null {
+  if (code === PLUS) return null;
   // Those Edge has no name for, or none that fits this variant.
   const known: Record<string, string> = {
     "uz-Cyrl": "ўзбек",
@@ -111,7 +116,9 @@ const base = (code: string) => code.split(/[-_]/)[0];
  * different. It needs two.
  */
 export function detectable(spoken: readonly string[], options: ReturnType<typeof languageOptions>): string[] {
-  const ready = spoken.filter((code) => options.some((o) => o.code === code && o.pack.installed));
+  const here = spoken.filter((code) => options.some((o) => o.code === code && o.pack.installed));
+  // Auto-detect knows only English: with English Plus, that is what English means.
+  const ready = here.filter((code) => code !== "en" || !here.includes(PLUS));
   return ready.filter((code, i) => ready.findIndex((other) => base(other) === base(code)) === i);
 }
 
@@ -122,6 +129,7 @@ export const autoName = (candidates: readonly string[]) =>
 /** A few letters for a language, to fit on the pill. */
 export function shortCode(code: string): string {
   const own: Record<string, string> = {
+    [PLUS]: "EN+",
     "uz-Latn": "UZ",
     "uz-Latin-Russian": "UZ-R",
     "uz-Cyrl": "UZ-C",
@@ -146,6 +154,7 @@ export function shortCode(code: string): string {
 export function languageName(code: string): string {
   const names = new Intl.DisplayNames(["en"], { type: "language" });
   const own: Record<string, string> = {
+    [PLUS]: "English Plus",
     // Edge, which draws the app on Windows, has no name for this one.
     ba: "Bashkir",
     bn: "Bengali",
@@ -172,6 +181,35 @@ export function dayLabel(time: number, now = Date.now()): string {
   if (days === 0) return "Today";
   if (days === 1) return "Yesterday";
   return new Date(time).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+}
+
+/** The starts of the last `count` local days, the oldest first and today's last. */
+export function dayStarts(count: number, now = Date.now()): number[] {
+  const today = new Date(now);
+  // By date, not by 24 hours: a day with a clock change is shorter or longer.
+  return Array.from({ length: count }, (_, i) => new Date(today.getFullYear(), today.getMonth(), today.getDate() - (count - 1 - i)).getTime());
+}
+
+/** How many days of this week, which begins on Monday, there have been, today included. */
+export const daysThisWeek = (now = Date.now()) => ((new Date(now).getDay() + 6) % 7) + 1;
+
+/** A time saved, to the minute. */
+export function duration(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 1) return seconds > 0 ? "Under 1 min" : "0 min";
+  const hours = Math.floor(minutes / 60);
+  return hours ? `${hours.toLocaleString("en")} h ${minutes % 60} min` : `${minutes} min`;
+}
+
+/** A note's title: its first line that says something. */
+export const noteTitle = (text: string) => /\S.*/.exec(text)?.[0].trimEnd() ?? "New note";
+
+/** "Today", or a date short enough for a narrow list. */
+export function shortDate(time: number, now = Date.now()): string {
+  const date = new Date(time);
+  if (date.toDateString() === new Date(now).toDateString()) return "Today";
+  const year = date.getFullYear() === new Date(now).getFullYear() ? undefined : "numeric";
+  return date.toLocaleDateString(undefined, { day: "numeric", month: "short", year });
 }
 
 export const megabytes = (bytes: number) => `${Math.round(bytes / 1e6)} MB`;

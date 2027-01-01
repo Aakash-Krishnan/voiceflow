@@ -4,8 +4,12 @@
 //! recorded, kept or logged. The decisions are made in `hold.rs`.
 //!
 //! All state lives on the hook's thread, so there are no locks, and the callback returns in microseconds.
-use super::{Sink, chosen, running};
-use crate::hold::{self, Key, Machine, Reply};
+use super::{Sink, button, chosen, running};
+use crate::{
+    button as click,
+    hold::{self, Key, Machine, Reply},
+    log,
+};
 use std::{
     cell::RefCell,
     sync::{
@@ -139,7 +143,8 @@ fn run(sink: Sink, started: mpsc::Sender<bool>) {
     // The hook is called from inside GetMessageW.
     // SAFETY: the pointer is valid for the call.
     while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
-        match message.message {
+        // A panic must not end the thread, and push to talk with it.
+        let handled = log::survive("keyboard watcher", || match message.message {
             WM_TIMER => {
                 if with(Watcher::tick).unwrap_or(false) {
                     send(&[(NOTHING, false, false), (NOTHING, true, false)]);
@@ -158,6 +163,14 @@ fn run(sink: Sink, started: mpsc::Sender<bool>) {
                 }
             }
             _ => {}
+        });
+        if !handled {
+            // What was under way is ended, so that it doesn't go on for ever.
+            with(|w| {
+                let action = w.machine.reset();
+                w.act(action);
+                w.retime();
+            });
         }
     }
     THREAD.store(0, Ordering::Release);
@@ -191,12 +204,16 @@ fn down(vk: u16) -> bool {
     unsafe { GetAsyncKeyState(vk.into()) < 0 }
 }
 
+/// A button that means another shortcut: any but the one chosen for push to talk.
 fn mouse_down() -> bool {
-    [0x01, 0x02, 0x04, 0x05, 0x06].into_iter().any(down)
+    let ours = button();
+    let buttons =
+        [(0x01, click::OFF), (0x02, click::OFF), (0x04, click::MIDDLE), (0x05, click::BACK), (0x06, click::FORWARD)];
+    buttons.into_iter().any(|(vk, which)| (which == click::OFF || which != ours) && down(vk))
 }
 
 /// False while the lock screen or a permission prompt has the keyboard.
-fn desktop_visible() -> bool {
+pub(super) fn desktop_visible() -> bool {
     // SAFETY: the handle is closed again right away.
     unsafe {
         match OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) {

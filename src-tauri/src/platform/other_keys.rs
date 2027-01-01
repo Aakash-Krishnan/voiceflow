@@ -1,7 +1,7 @@
-//! Systems VoiceFlow doesn't support yet: modifier-only shortcuts are not watched.
+//! Systems VoiceFlow doesn't support yet: modifier-only shortcuts and mouse buttons are not watched.
 use super::Sink;
 
-pub fn start(_sink: Sink) -> bool {
+pub fn start(_keyboard: Sink, _button: Sink) -> bool {
     false
 }
 

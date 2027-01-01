@@ -3,6 +3,8 @@ use crate::{
     focus::Text,
     hold::{self, Action, Running},
     live::needs_paste,
+    lock::Locked,
+    log,
     route::Reading,
 };
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
@@ -26,15 +28,20 @@ mod native;
 #[cfg_attr(not(any(windows, target_os = "macos")), path = "other_keys.rs")]
 mod keys;
 
+/// The watcher for a push-to-talk mouse button. On a Mac the keyboard's watcher sees the mouse too.
+#[cfg(windows)]
+#[path = "windows_mouse.rs"]
+mod mouse;
+
 /// Finds out whether what has the keyboard takes text.
 #[cfg_attr(windows, path = "windows_focus.rs")]
 #[cfg_attr(not(windows), path = "other_focus.rs")]
 mod probe;
 
-pub use keys::{ready as watcher_ready, release_for_typing, start as start_watcher};
+pub use keys::{ready as watcher_ready, release_for_typing};
 #[cfg(windows)]
 pub use native::set_bounds;
-pub use native::{Mute, button_down, front_window, full_screen, give_keyboard, window_exists};
+pub use native::{Mute, button_down, front_window, full_screen, give_keyboard, os_version, reveal, window_exists};
 use native::{modifiers_down, paste_keys, private_set};
 
 /// Where the watcher sends what it decides.
@@ -44,11 +51,31 @@ pub type Sink = Box<dyn Fn(Action) + Send>;
 const MARK: usize = 0x5646_4C57;
 
 static CHOSEN: AtomicU8 = AtomicU8::new(0);
+static BUTTON: AtomicU8 = AtomicU8::new(0);
 static RUNNING: AtomicU8 = AtomicU8::new(0);
 
 /// The modifiers the watcher is to look for, as in `hold.rs`; 0 for none.
 pub fn watch_for(modifiers: u8) {
     CHOSEN.store(modifiers, Ordering::Release);
+}
+
+/// The mouse button to watch for, as in `button.rs`; 0 for none.
+pub fn watch_button(button: u8) {
+    BUTTON.store(button, Ordering::Release);
+    #[cfg(windows)]
+    mouse::changed();
+}
+
+/// Starts watching the keyboard and the mouse, whose push to talk each have somewhere to go. False if the keyboard
+/// can't be watched.
+pub fn start_watcher(keyboard: Sink, button: Sink) -> bool {
+    #[cfg(windows)]
+    {
+        mouse::start(button);
+        keys::start(keyboard)
+    }
+    #[cfg(not(windows))]
+    keys::start(keyboard, button)
 }
 
 /// Tells the watcher what is going on.
@@ -59,6 +86,11 @@ pub fn set_running(running: Running) {
 #[cfg(any(windows, target_os = "macos"))]
 fn chosen() -> u8 {
     CHOSEN.load(Ordering::Acquire)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn button() -> u8 {
+    BUTTON.load(Ordering::Acquire)
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -81,28 +113,65 @@ pub fn set_bounds(window: &tauri::WebviewWindow, at: tauri::PhysicalPosition<i32
 /// The bar's window, once there is one. 0 where windows aren't told apart.
 static BAR: AtomicUsize = AtomicUsize::new(0);
 
+/// Called on the thread that made the window.
 #[cfg(windows)]
 pub fn set_bar(window: usize) {
     BAR.store(window, Ordering::Release);
+    native::give_back_after_clicks(window);
 }
 
 pub fn bar() -> usize {
     BAR.load(Ordering::Acquire)
 }
 
+/// The bar is meant to have the keyboard, from when it asks for it until it is done.
+static BORROWING: AtomicBool = AtomicBool::new(false);
+
 /// Lets the bar be typed in. False if the system refused.
 pub fn take_keyboard() -> bool {
+    BORROWING.store(true, Ordering::Release);
     native::take_keyboard(bar())
+}
+
+/// The bar no longer needs the keyboard.
+pub fn done_with_keyboard() {
+    BORROWING.store(false, Ordering::Release);
 }
 
 pub fn has_keyboard() -> bool {
     native::has_keyboard(bar())
 }
 
-/// The window in front that text could go to: any but our own, and never the bar.
+/// Our main window. 0 where windows aren't told apart.
+static MAIN: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(windows)]
+pub fn set_main(window: usize) {
+    MAIN.store(window, Ordering::Release);
+}
+
+/// The scratchpad's text area has the focus in our page. The one time our own window takes text.
+static WRITING: AtomicBool = AtomicBool::new(false);
+
+pub fn set_writing(writing: bool) {
+    WRITING.store(writing, Ordering::Release);
+}
+
+/// The window in front that text could go to: any but our own, and never the bar. Our main window counts while the
+/// scratchpad is being written in.
 pub fn foreground() -> Option<usize> {
     let (window, own) = front_window()?;
-    (window != bar() && own == own_window_is_the_target()).then_some(window)
+    (window != bar() && is_target(window, own)).then_some(window)
+}
+
+fn is_target(window: usize, own: bool) -> bool {
+    let (main, writing) = (MAIN.load(Ordering::Acquire), WRITING.load(Ordering::Acquire));
+    takes_text(window, own, main, writing, own_window_is_the_target())
+}
+
+/// `only_own`: a test, in which our own window is the one and only target.
+fn takes_text(window: usize, own: bool, main: usize, writing: bool, only_own: bool) -> bool {
+    if only_own { own } else { !own || (writing && (main == 0 || window == main)) }
 }
 
 /// Debug builds only: with `VOICEFLOW_TEST_TARGET=self` our own window is the one and only target, so that a test can't
@@ -141,15 +210,15 @@ pub struct Watch;
 impl Watch {
     pub fn start() -> Self {
         static THREAD: OnceLock<std::thread::Thread> = OnceLock::new();
-        *ANSWER.lock().unwrap() = None;
+        *ANSWER.locked() = None;
         WATCHING.store(true, Ordering::Release);
-        THREAD.get_or_init(|| std::thread::spawn(ask).thread().clone()).unpark();
+        THREAD.get_or_init(|| std::thread::spawn(keep_asking).thread().clone()).unpark();
         Watch
     }
 
     /// The newest answer, if there is one.
     pub fn latest(&self) -> Option<Reading> {
-        let (window, text, seq, at) = (*ANSWER.lock().unwrap())?;
+        let (window, text, seq, at) = (*ANSWER.locked())?;
         Some(Reading { window, text, seq, age: at.elapsed().as_millis() as u64 })
     }
 }
@@ -157,6 +226,15 @@ impl Watch {
 impl Drop for Watch {
     fn drop(&mut self) {
         WATCHING.store(false, Ordering::Release);
+    }
+}
+
+/// [`ask`], started again after a panic, or a password box would never be found again.
+fn keep_asking() {
+    loop {
+        log::survive("watching for a text box", ask);
+        // Not at once: the same thing may panic again.
+        std::thread::sleep(ASK_EVERY);
     }
 }
 
@@ -170,12 +248,26 @@ fn ask() {
             continue;
         }
         if let Some(window) = in_front() {
-            let text = probe.read(window, own_window_is_the_target());
+            // Only a window of ours is asked about differently: the probe says "no text box" unless it may be typed in.
+            let text = probe.read(window, is_target(window, true));
             let seq = ANSWERS.fetch_add(1, Ordering::Relaxed);
-            *ANSWER.lock().unwrap() = Some((window, text, seq, Instant::now()));
+            *ANSWER.locked() = Some((window, text, seq, Instant::now()));
         }
         // Woken early when a dictation starts.
         std::thread::park_timeout(ASK_EVERY);
+    }
+}
+
+/// Presses Enter in `target`, once the text has gone in. Not if it is no longer in front or a modifier is held, which
+/// would make another shortcut of it. [`Paste::Pasted`] if it was pressed.
+pub fn press_enter(target: Option<usize>, cancelled: &mut dyn FnMut() -> bool) -> Paste {
+    // A moment for the app to take in what was typed.
+    std::thread::sleep(Duration::from_millis(50));
+    let click = || keyboard().is_some_and(|mut keys| keys.key(Key::Return, Direction::Click).is_ok());
+    match wait_to_paste(modifiers_down, cancelled, Duration::from_secs(2)) {
+        Wait::Cancelled => Paste::Cancelled,
+        Wait::Go if may_insert(target) && click() => Paste::Pasted,
+        _ => Paste::NotSet,
     }
 }
 
@@ -289,7 +381,7 @@ impl Default for Clipboard {
 
 impl Clipboard {
     fn with<T>(&self, f: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>) -> Option<T> {
-        let mut slot = self.0.lock().unwrap();
+        let mut slot = self.0.locked();
         if slot.is_none() {
             *slot = arboard::Clipboard::new().ok();
         }
@@ -405,6 +497,20 @@ mod tests {
         assert!(matches!(choose(None, None, some("<img>"), picture), Some(Saved::Image(_))));
         assert!(matches!(choose(None, None, some("<hr>"), || None), Some(Saved::Rich { text: None, .. })));
         assert!(choose(None, None, None, || None).is_none());
+    }
+
+    #[test]
+    fn our_window_takes_text_only_while_the_scratchpad_is_written_in() {
+        const MAIN: usize = 7;
+        let target = |window, own, writing| takes_text(window, own, MAIN, writing, false);
+        assert!(!target(MAIN, true, false)); // the search box, settings
+        assert!(target(MAIN, true, true));
+        assert!(!target(8, true, true)); // another window of ours, such as the tray menu's
+        assert!(target(8, false, false) && target(8, false, true)); // other apps, as ever
+        // where windows aren't told apart, as on a Mac
+        assert!(takes_text(7, true, 0, true, false));
+        // a test: our own window and no other
+        assert!(takes_text(MAIN, true, MAIN, false, true) && !takes_text(8, false, MAIN, false, true));
     }
 
     #[test]

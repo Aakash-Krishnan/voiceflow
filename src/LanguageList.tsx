@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { api, type Downloads, type Pack } from "./api";
-import { detectable, languageName, languageOptions, megabytes, ownName, searchLanguages } from "./format";
+import { detectable, languageName, languageOptions, megabytes, ownName, PLUS, plusNote, searchLanguages } from "./format";
 
 type Option = ReturnType<typeof languageOptions>[number] & { own: string | null };
 type Props = {
@@ -89,7 +89,8 @@ export function LanguageList({ packs, downloads, current, auto, spoken, height, 
   const options = useMemo(() => languageOptions(packs ?? []).map((o) => ({ ...o, own: ownName(o.code) })), [packs]);
   const searching = query.trim() !== "";
   const ready = options.filter((o) => o.pack.installed);
-  const more = options.filter((o) => !o.pack.installed);
+  // Until it is downloaded, English Plus is the first of those to download.
+  const more = options.filter((o) => !o.pack.installed).sort((a, b) => Number(b.code === PLUS) - Number(a.code === PLUS));
   const found = searchLanguages([...ready, ...more], query);
   const candidates = detectable(spoken, options);
   const canDetect = candidates.length >= 2;
@@ -153,6 +154,7 @@ export function LanguageList({ packs, downloads, current, auto, spoken, height, 
                   {own}
                 </span>
               )}
+              {code === PLUS && <span className="w-full text-[11px] font-normal opacity-55">{plusNote}</span>}
             </span>
             {running ? (
               <span className="text-[11px] text-amber tabular-nums">{running.percent}%</span>

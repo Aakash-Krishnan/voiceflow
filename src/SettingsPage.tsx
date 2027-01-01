@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { api, type Settings } from "./api";
 import type { useModels } from "./downloads";
-import { autoName, detectable, isMac, languageName, languageOptions, megabytes, modifierName, modifierShortcut, modifiersOnly, shortcutFrom } from "./format";
+import { drafts } from "./drafts";
+import { autoName, detectable, isMac, languageName, languageOptions, megabytes, modifierName, modifierShortcut, modifiersOnly, PLUS, plusNote, shortcutFrom } from "./format";
 import { actions, Button, card, field, heading, Keys, note, Page, row, Toggle, useRun } from "./ui";
 
 type Models = ReturnType<typeof useModels>;
@@ -36,6 +37,10 @@ export function SettingsPage({ settings, onChange, models }: Props) {
       </label>
       <Toggle label="Type while I speak" note={typesWhileHeld ? "Otherwise the text is inserted when you finish." : "Hands-free only. Otherwise the text is inserted when you finish."} value={settings.live_typing} onChange={(live_typing) => onChange({ live_typing })} />
       <Toggle label="Clean up my words" note="Removes hesitations such as “um” and “uh” in English." value={settings.cleanup} onChange={(cleanup) => onChange({ cleanup })} />
+      <Toggle label="Smart formatting" note="Say “bullet point”, “new line” or “no, I meant Friday” and it is written that way. English only." value={settings.smart_format} onChange={(smart_format) => onChange({ smart_format })} />
+
+      <Toggle label="Press Enter when I say so" note="End with “press enter” and Enter is pressed after the text, which sends a chat message. English only." value={settings.press_enter} onChange={(press_enter) => onChange({ press_enter })} />
+      <Toggle label="Suggest words from my corrections" note="After you edit a dictation in History, offers to add the fix to your dictionary. Only edits made there are looked at." value={settings.learn_words} onChange={(learn_words) => onChange({ learn_words })} />
 
       <h2 className={heading}>Shortcuts</h2>
       <Shortcut
@@ -45,6 +50,18 @@ export function SettingsPage({ settings, onChange, models }: Props) {
         value={hold}
         onChange={(hold_shortcut) => onChange({ hold_shortcut })}
       />
+      <label className={row}>
+        <span>
+          Mouse button
+          <small className={note}>Hold it to talk, or double-click it for hands-free and click once to finish. {isMac ? "It still does its usual job as well." : "The button then no longer does its usual job."}</small>
+        </span>
+        <select className={`${field} max-w-80`} value={settings.mouse_button} onChange={(e) => onChange({ mouse_button: e.target.value as Settings["mouse_button"] })}>
+          <option value="">Off</option>
+          <option value="middle">Middle button</option>
+          <option value="back">Back button</option>
+          <option value="forward">Forward button</option>
+        </select>
+      </label>
       <Shortcut label="Hands-free" hint="Press to start, press again to finish." value={settings.toggle_shortcut} onChange={(toggle_shortcut) => onChange({ toggle_shortcut })} />
       <Shortcut label="Paste last dictation" value={settings.paste_shortcut} onChange={(paste_shortcut) => onChange({ paste_shortcut })} />
       <Shortcut label="Copy last dictation" value={settings.copy_shortcut} onChange={(copy_shortcut) => onChange({ copy_shortcut })} />
@@ -60,6 +77,13 @@ export function SettingsPage({ settings, onChange, models }: Props) {
       <p className="text-muted">Speech is recognized on this computer. VoiceFlow goes online only to download a language you choose.</p>
       <Toggle label="Keep recordings for 14 days" note="Needed to play or retry a dictation. They stay on this computer." value={settings.keep_audio} onChange={(keep_audio) => onChange({ keep_audio })} />
       <ClearHistory />
+      <div className={row}>
+        <span>
+          Log for problem reports
+          <small className={note}>Errors and version numbers, never what you said or wrote.</small>
+        </span>
+        <Button onClick={() => void run(api.showLog)}>Show log</Button>
+      </div>
     </Page>
   );
 }
@@ -224,6 +248,7 @@ function Languages({ settings, models: { packs, downloads } }: { settings: Setti
         <div className={banner}>
           <span>
             {offered.name} needs a {megabytes(offered.pack.bytes)} speech model. After that it works offline.
+            {offered.code === PLUS && <small className={note}>{plusNote}</small>}
           </span>
           <span className={actions}>
             <Button onClick={() => setPicked(null)}>Cancel</Button>
@@ -236,7 +261,7 @@ function Languages({ settings, models: { packs, downloads } }: { settings: Setti
       {missing && (
         <div className={banner} role="alert">
           <span>
-            {missing.pack.damaged ? `The speech model for ${missing.name} is damaged.` : `The speech model for ${missing.name} is missing.`} Download it again ({megabytes(missing.pack.bytes)}) to dictate.
+            {missing.pack.damaged ? `The speech model for ${missing.name} is damaged.` : `The speech model for ${missing.name} is missing.`} Download it again ({megabytes(missing.pack.bytes)}) {missing.code === PLUS ? "to use it. Plain English is used until then." : "to dictate."}
           </span>
           <Button variant="primary" onClick={() => download(missing.pack.file, missing.code)}>
             Download
@@ -248,6 +273,7 @@ function Languages({ settings, models: { packs, downloads } }: { settings: Setti
           <span>
             {p.name}
             <small className={note}>Downloaded, {megabytes(p.bytes)}</small>
+            {p.langs.includes(PLUS) && <small className={note}>{plusNote}</small>}
           </span>
           <Button disabled={!auto && p.langs.includes(language)} onClick={() => void run(() => api.removePack(p.file))}>
             Remove
@@ -269,7 +295,13 @@ function ClearHistory() {
       </span>
       <span className={actions}>
         {asking && <Button onClick={() => setAsking(false)}>Cancel</Button>}
-        <Button variant={asking ? "danger" : "default"} onClick={() => (asking ? run(api.clearHistory, "History deleted").then(() => setAsking(false)) : setAsking(true))}>
+        <Button variant={asking ? "danger" : "default"} onClick={() => {
+            if (!asking) return setAsking(true);
+            void run(api.clearHistory, "History deleted").then((deleted) => {
+              if (deleted) drafts.clear(); // of dictations that are gone
+              setAsking(false);
+            });
+          }}>
           {asking ? "Delete everything" : "Delete all…"}
         </Button>
       </span>

@@ -2,6 +2,16 @@
  "revision": "c2e03f26442ab2e4b9e14c3919a85eede2f86d84",
  "packs": [
   {
+   "file": "cohere-transcribe-2.0-nano-q8.gguf",
+   "name": "English Plus",
+   "langs": [
+    "en-plus"
+   ],
+   "bytes": 527797280,
+   "sha256": "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
+   "url": "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q8_0.gguf"
+  },
+  {
    "file": "en-ru-uk.tzf.gz",
    "name": "English, Russian, Ukrainian",
    "langs": [

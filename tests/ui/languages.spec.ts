@@ -99,7 +99,7 @@ test("every language of the catalog has a readable name of its own", async ({ pa
   const all = catalog.packs.map((p) => ({ ...p, installed: false, bundled: false, damaged: false }));
   await start(page, { packs: all });
   await button(page).click();
-  await expect(row(page, "English")).toBeVisible();
+  await expect(row(page, "English(?! Plus)")).toBeVisible();
   const shown = await names(page, "More languages");
   expect(shown).toHaveLength(new Set(all.flatMap((p) => p.langs)).size);
   expect(new Set(shown).size).toBe(shown.length);
