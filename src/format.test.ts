@@ -1,6 +1,6 @@
 import { describe, expect, it, test } from "vitest";
 import catalog from "../src-tauri/catalog.json";
-import { autoName, clock, dayLabel, dayStarts, daysThisWeek, detectable, duration, keyNames, languageName, languageOptions, modifierName, modifierShortcut, modifiersOnly, noteTitle, shortCode, shortDate, shortcutFrom } from "./format";
+import { autoName, clock, dayLabel, dayStarts, daysThisWeek, detectable, duration, keyNames, languageName, languageOptions, modifierName, modifierShortcut, modifiersOnly, noteTitle, ownName, shortCode, shortDate, shortcutFrom } from "./format";
 
 const press = (code: string, mods = {}) => ({ code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods });
 
@@ -113,4 +113,18 @@ test("a time saved is told to the minute", () => {
   expect(duration(59)).toBe("Under 1 min");
   expect(duration(61)).toBe("1 min");
   expect(duration(3 * 3600 + 25 * 60)).toBe("3 h 25 min");
+});
+
+test("English Plus is named, fits on the pill, and stands in for English with auto-detect", () => {
+  expect(languageName("en-plus")).toBe("English Plus");
+  expect(shortCode("en-plus")).toBe("EN+");
+  expect(ownName("en-plus")).toBeNull();
+  const pack = (langs: string[], installed: boolean) => ({ file: langs[0]!, name: "", langs, bytes: 1, installed, bundled: installed, damaged: false });
+  const options = languageOptions([pack(["en-plus"], true), pack(["en"], true), pack(["es"], true)]);
+  expect(options.map((o) => o.name)).toEqual(["English", "English Plus", "Spanish"]);
+  expect(detectable(["en", "es", "en-plus"], options)).toEqual(["es", "en-plus"]);
+  expect(detectable(["en", "en-plus"], options)).toEqual(["en-plus"]);
+  expect(detectable(["en", "es"], options)).toEqual(["en", "es"]);
+  const absent = languageOptions([pack(["en-plus"], false), pack(["en"], true)]);
+  expect(detectable(["en", "en-plus"], absent)).toEqual(["en"]);
 });

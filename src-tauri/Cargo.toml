@@ -19,6 +19,8 @@ tauri-plugin-autostart = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tinyasr = { path = "../vendor/tinyasr" }
+# English Plus. Built from source with CMake; see .cargo/config.toml for the processor instructions it uses.
+transcribe-cpp = { version = "=0.6.0", default-features = false }
 cpal = "0.18.2"
 arboard = "3"
 enigo = "0.6"
@@ -42,6 +44,7 @@ windows = { version = "0.62", features = [
 objc2-app-kit = { version = "0.3", features = ["NSWorkspace", "NSRunningApplication", "NSEvent", "block2"] }
 block2 = "0.6"
 objc2 = "0.6"
+transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["metal"] }
 
 # Speech recognition is far too slow without optimisation, even while developing.
 [profile.dev.package.tinyasr]
@@ -50,3 +53,8 @@ opt-level = 3
 [profile.release]
 strip = true
 lto = "thin"
+
+[lints.clippy]
+# A panic in the running app is a fault the user meets: say what is to happen instead.
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "warn"

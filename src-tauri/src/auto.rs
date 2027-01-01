@@ -1,5 +1,6 @@
 //! Which of the user's languages is being spoken: what to ask the detector for, and when to believe it. Pure
 //! functions; `engine.rs` runs the detector.
+use crate::plus;
 
 /// The detector looks once this much speech has been heard (seconds), and again if it wasn't sure.
 const LOOKS: [f32; 3] = [1.5, 2.5, 4.0];
@@ -27,9 +28,18 @@ fn stands_for(heard: &str, code: &str) -> bool {
 /// The languages to choose between, the one used `last` first, then the one chosen by hand: those of the user's
 /// `spoken` languages that are `ready`, one of each that sounds different.
 pub fn candidates(spoken: &[String], last: &str, chosen: &str, ready: impl Fn(&str) -> bool) -> Vec<String> {
+    // The detector knows only English: a user of English Plus who is heard to speak it gets that.
+    let plus_here = ready(plus::CODE);
+    let better = spoken.iter().any(|s| s == plus::CODE) && plus_here;
+    // Without its model, English is still English, whether or not plain English is ticked.
+    let used = |code| match code {
+        "en" if better => plus::CODE,
+        plus::CODE if !plus_here => "en",
+        _ => code,
+    };
     let preferred = [last, chosen].into_iter().filter(|c| spoken.iter().any(|s| s == c));
     let mut out: Vec<String> = Vec::new();
-    for code in preferred.chain(spoken.iter().map(String::as_str)) {
+    for code in preferred.chain(spoken.iter().map(String::as_str)).map(used) {
         if ready(code) && !out.iter().any(|had| base(had) == base(code)) {
             out.push(code.to_string());
         }
@@ -103,6 +113,27 @@ mod tests {
         // variants that sound the same are one choice, the one used last
         assert_eq!(candidates(&codes(&["en", "ar", "ar-EG"]), "ar-EG", "en", |_| true), ["ar-EG", "en"]);
         assert_eq!(candidates(&codes(&["sr", "sr_latn"]), "sr_latn", "sr", |_| true), ["sr_latn"]);
+    }
+
+    #[test]
+    fn english_plus_takes_the_place_of_english_when_it_is_ticked_and_here() {
+        let spoken = codes(&["en", "hi", "en-plus"]);
+        for (last, chosen) in [("en", "en"), ("hi", "en"), ("en-plus", "en")] {
+            let found = candidates(&spoken, last, chosen, |_| true);
+            assert!(found.contains(&"en-plus".to_string()) && !found.contains(&"en".to_string()), "{found:?}");
+            assert_eq!(found.len(), 2);
+        }
+        // not downloaded, or damaged
+        assert_eq!(candidates(&spoken, "en", "en", |c| c != "en-plus"), ["en", "hi"]);
+        // not downloaded and plain English not ticked: still English
+        assert_eq!(candidates(&codes(&["hi", "en-plus"]), "en-plus", "en-plus", |c| c != "en-plus"), ["en", "hi"]);
+        // not ticked
+        assert_eq!(candidates(&codes(&["en", "hi"]), "en-plus", "en", |_| true), ["en", "hi"]);
+        // the two of them alone are one choice
+        assert_eq!(candidates(&codes(&["en", "en-plus"]), "en", "en", |_| true), ["en-plus"]);
+        let english = codes(&["en", "hi", "other"]);
+        let g = guess(&english, &[0.9, 0.1, 0.0], &codes(&["en-plus", "hi"])).unwrap();
+        assert_eq!(g.language, "en-plus");
     }
 
     #[test]

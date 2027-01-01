@@ -69,6 +69,17 @@ pub fn front_window() -> Option<(usize, bool)> {
     (pid > 0).then_some((pid as usize, pid as u32 == std::process::id()))
 }
 
+pub fn os_version() -> String {
+    let version = Command::new("/usr/bin/sw_vers").arg("-productVersion").output();
+    let version = version.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string()).unwrap_or_default();
+    format!("macOS {version}")
+}
+
+/// Shows the file in Finder.
+pub fn reveal(file: &std::path::Path) -> bool {
+    Command::new("/usr/bin/open").arg("-R").arg(file).status().is_ok_and(|status| status.success())
+}
+
 pub struct Mute;
 
 fn script(line: &str) -> Option<String> {

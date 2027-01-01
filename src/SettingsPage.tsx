@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { api, type Settings } from "./api";
 import type { useModels } from "./downloads";
 import { drafts } from "./drafts";
-import { autoName, detectable, isMac, languageName, languageOptions, megabytes, modifierName, modifierShortcut, modifiersOnly, shortcutFrom } from "./format";
+import { autoName, detectable, isMac, languageName, languageOptions, megabytes, modifierName, modifierShortcut, modifiersOnly, PLUS, plusNote, shortcutFrom } from "./format";
 import { actions, Button, card, field, heading, Keys, note, Page, row, Toggle, useRun } from "./ui";
 
 type Models = ReturnType<typeof useModels>;
@@ -77,6 +77,13 @@ export function SettingsPage({ settings, onChange, models }: Props) {
       <p className="text-muted">Speech is recognized on this computer. VoiceFlow goes online only to download a language you choose.</p>
       <Toggle label="Keep recordings for 14 days" note="Needed to play or retry a dictation. They stay on this computer." value={settings.keep_audio} onChange={(keep_audio) => onChange({ keep_audio })} />
       <ClearHistory />
+      <div className={row}>
+        <span>
+          Log for problem reports
+          <small className={note}>Errors and version numbers, never what you said or wrote.</small>
+        </span>
+        <Button onClick={() => void run(api.showLog)}>Show log</Button>
+      </div>
     </Page>
   );
 }
@@ -241,6 +248,7 @@ function Languages({ settings, models: { packs, downloads } }: { settings: Setti
         <div className={banner}>
           <span>
             {offered.name} needs a {megabytes(offered.pack.bytes)} speech model. After that it works offline.
+            {offered.code === PLUS && <small className={note}>{plusNote}</small>}
           </span>
           <span className={actions}>
             <Button onClick={() => setPicked(null)}>Cancel</Button>
@@ -253,7 +261,7 @@ function Languages({ settings, models: { packs, downloads } }: { settings: Setti
       {missing && (
         <div className={banner} role="alert">
           <span>
-            {missing.pack.damaged ? `The speech model for ${missing.name} is damaged.` : `The speech model for ${missing.name} is missing.`} Download it again ({megabytes(missing.pack.bytes)}) to dictate.
+            {missing.pack.damaged ? `The speech model for ${missing.name} is damaged.` : `The speech model for ${missing.name} is missing.`} Download it again ({megabytes(missing.pack.bytes)}) {missing.code === PLUS ? "to use it. Plain English is used until then." : "to dictate."}
           </span>
           <Button variant="primary" onClick={() => download(missing.pack.file, missing.code)}>
             Download
@@ -265,6 +273,7 @@ function Languages({ settings, models: { packs, downloads } }: { settings: Setti
           <span>
             {p.name}
             <small className={note}>Downloaded, {megabytes(p.bytes)}</small>
+            {p.langs.includes(PLUS) && <small className={note}>{plusNote}</small>}
           </span>
           <Button disabled={!auto && p.langs.includes(language)} onClick={() => void run(() => api.removePack(p.file))}>
             Remove

@@ -3,6 +3,8 @@ use crate::{
     focus::Text,
     hold::{self, Action, Running},
     live::needs_paste,
+    lock::Locked,
+    log,
     route::Reading,
 };
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
@@ -39,7 +41,7 @@ mod probe;
 pub use keys::{ready as watcher_ready, release_for_typing};
 #[cfg(windows)]
 pub use native::set_bounds;
-pub use native::{Mute, button_down, front_window, full_screen, give_keyboard, window_exists};
+pub use native::{Mute, button_down, front_window, full_screen, give_keyboard, os_version, reveal, window_exists};
 use native::{modifiers_down, paste_keys, private_set};
 
 /// Where the watcher sends what it decides.
@@ -208,15 +210,15 @@ pub struct Watch;
 impl Watch {
     pub fn start() -> Self {
         static THREAD: OnceLock<std::thread::Thread> = OnceLock::new();
-        *ANSWER.lock().unwrap() = None;
+        *ANSWER.locked() = None;
         WATCHING.store(true, Ordering::Release);
-        THREAD.get_or_init(|| std::thread::spawn(ask).thread().clone()).unpark();
+        THREAD.get_or_init(|| std::thread::spawn(keep_asking).thread().clone()).unpark();
         Watch
     }
 
     /// The newest answer, if there is one.
     pub fn latest(&self) -> Option<Reading> {
-        let (window, text, seq, at) = (*ANSWER.lock().unwrap())?;
+        let (window, text, seq, at) = (*ANSWER.locked())?;
         Some(Reading { window, text, seq, age: at.elapsed().as_millis() as u64 })
     }
 }
@@ -224,6 +226,15 @@ impl Watch {
 impl Drop for Watch {
     fn drop(&mut self) {
         WATCHING.store(false, Ordering::Release);
+    }
+}
+
+/// [`ask`], started again after a panic, or a password box would never be found again.
+fn keep_asking() {
+    loop {
+        log::survive("watching for a text box", ask);
+        // Not at once: the same thing may panic again.
+        std::thread::sleep(ASK_EVERY);
     }
 }
 
@@ -240,7 +251,7 @@ fn ask() {
             // Only a window of ours is asked about differently: the probe says "no text box" unless it may be typed in.
             let text = probe.read(window, is_target(window, true));
             let seq = ANSWERS.fetch_add(1, Ordering::Relaxed);
-            *ANSWER.lock().unwrap() = Some((window, text, seq, Instant::now()));
+            *ANSWER.locked() = Some((window, text, seq, Instant::now()));
         }
         // Woken early when a dictation starts.
         std::thread::park_timeout(ASK_EVERY);
@@ -370,7 +381,7 @@ impl Default for Clipboard {
 
 impl Clipboard {
     fn with<T>(&self, f: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>) -> Option<T> {
-        let mut slot = self.0.lock().unwrap();
+        let mut slot = self.0.locked();
         if slot.is_none() {
             *slot = arboard::Clipboard::new().ok();
         }

@@ -6,7 +6,8 @@
 use super::{Sink, button, chosen, running};
 use crate::{
     button as click,
-    hold::{self, Key, Machine},
+    hold::{self, Action, Key, Machine},
+    log,
 };
 use block2::RcBlock;
 use objc2_app_kit::{NSEvent, NSEventMask, NSEventType};
@@ -106,7 +107,13 @@ fn see(to: &Sender<Input>, event: &NSEvent) {
 pub fn start(sink: Sink, button: Sink) -> bool {
     let (tx, rx) = mpsc::channel();
     let _ = INPUT.set(tx.clone());
-    std::thread::spawn(move || watch(rx, sink, button));
+    std::thread::spawn(move || {
+        // Started again after a panic, with what was under way ended.
+        while !log::survive("keyboard watcher", || watch(&rx, &sink, &button)) {
+            sink(Action::Finish);
+            button(Action::Finish);
+        }
+    });
     let mask = NSEventMask::FlagsChanged
         | NSEventMask::KeyDown
         | NSEventMask::LeftMouseDown
@@ -145,7 +152,7 @@ pub fn release_for_typing() {
     }
 }
 
-fn watch(input: Receiver<Input>, sink: Sink, button_sink: Sink) {
+fn watch(input: &Receiver<Input>, sink: &Sink, button_sink: &Sink) {
     let began = Instant::now();
     let mut machine = Machine::default();
     let mut keys = 0;

@@ -184,6 +184,16 @@ test("a shortcut that was taken at startup is pointed out", async ({ page }) => 
   await expect(page.getByRole("alert")).toContainText("Another app is already using");
 });
 
+test("the log can be shown, and its place is said if it can't", async ({ page }) => {
+  await open(page);
+  await tab(page, "Settings");
+  await page.getByRole("button", { name: "Show log" }).click();
+  await lastCall(page, "show_log").toBeDefined();
+  await fail(page, "show_log", "Couldn't open the folder. The log is at C:\\data\\voiceflow.log");
+  await page.getByRole("button", { name: "Show log" }).click();
+  await expect(page.getByText("The log is at")).toBeVisible();
+});
+
 test("a language that needs a download shows progress, then is chosen", async ({ page }) => {
   await open(page);
   await tab(page, "Settings");

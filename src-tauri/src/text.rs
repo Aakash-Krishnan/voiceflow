@@ -1,4 +1,5 @@
 //! Turns a raw transcript into the text that gets pasted: cleanup, smart formatting, dictionary, then snippets.
+use crate::lock::Locked;
 use crate::smart;
 use regex::{Captures, NoExpand, Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
@@ -60,13 +61,34 @@ fn phrase(phrase: &str) -> Option<Regex> {
 /// A fixed pattern, compiled once: cleanup runs several times a second while the user speaks.
 fn re(pattern: &'static str) -> Regex {
     static BUILT: LazyLock<Mutex<HashMap<&'static str, Regex>>> = LazyLock::new(Mutex::default);
-    let mut built = BUILT.lock().unwrap();
+    let mut built = BUILT.locked();
     built.entry(pattern).or_insert_with(|| Regex::new(pattern).expect("fixed pattern")).clone()
 }
 
 fn capitalize(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map_or(String::new(), |c| c.to_uppercase().chain(chars).collect())
+}
+
+/// Stands where a filler that began a sentence was.
+const CAPITAL: &str = "\u{1}";
+
+/// Capitalizes the word after each [`CAPITAL`], unless it has a capital of its own, as "iPhone" does.
+fn hand_on_capitals(text: &str) -> String {
+    let mut parts = text.split(CAPITAL);
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let rest = part.trim_start();
+        let word = rest.split_whitespace().next().unwrap_or_default();
+        if word.chars().any(char::is_alphanumeric) {
+            out.push_str(&part[..part.len() - rest.len()]);
+            let keep = word.chars().any(char::is_uppercase);
+            out.push_str(&if keep { rest.to_string() } else { capitalize(rest) });
+        } else {
+            out.push_str(part);
+        }
+    }
+    out
 }
 
 /// Cleanup as it is without smart formatting.
@@ -77,6 +99,9 @@ pub fn clean(text: &str, lang: &str) -> String {
 
 /// Removes hesitations. Only English has word rules; a word like "um" is a real word in other languages.
 /// `formatting`: a comma that smart formatting goes by stays when the filler after it goes.
+///
+/// A filler that began a sentence hands its capital to the next word, and the full stop of one that ended a sentence
+/// stays.
 pub fn cleaned(text: &str, lang: &str, formatting: bool) -> String {
     let mut out = text.trim().to_string();
     // The recognizer writes "..." when a recording stops mid-thought.
@@ -92,14 +117,25 @@ pub fn cleaned(text: &str, lang: &str, formatting: bool) -> String {
         out = re(r"(?i)(?:,\s*)?\b(?:um+|uh+|erm+|uhm+|hmm+)\b[,.…]*")
             .replace_all(&out, |found: &Captures| {
                 let all = found.get_match();
-                let comma = formatting
-                    && all.as_str().starts_with(',')
-                    && smart::comma_matters(&out[..all.start()], &out[all.end()..]);
-                if comma { "," } else { "" }
+                let (before, after) = (&out[..all.start()], &out[all.end()..]);
+                let word = all.as_str().trim_start_matches(|c: char| c == ',' || c.is_whitespace());
+                let ended = before.trim_end().is_empty() || before.trim_end().ends_with(SENTENCE_END);
+                let full_stop = word.trim_start_matches(char::is_alphabetic) == ".";
+                let next = after.trim_start().chars().next();
+                if !ended && full_stop && next.is_none_or(char::is_uppercase) {
+                    "."
+                } else if formatting && all.as_str().starts_with(',') && smart::comma_matters(before, after) {
+                    ","
+                } else if ended && word.starts_with(char::is_uppercase) {
+                    CAPITAL
+                } else {
+                    ""
+                }
             })
             .into_owned();
         // "you know" is a filler only when the speaker set it apart
         out = re(r"(?i),\s*you know,").replace_all(&out, ",").into_owned();
+        out = hand_on_capitals(&out);
         out = re(r"\s+").replace_all(&out, " ").into_owned();
         out = re(r"\s+([,.!?;:])").replace_all(&out, "$1").into_owned();
         out = out.trim().trim_start_matches([',', '.', ' ']).to_string();
@@ -217,6 +253,22 @@ pub fn hold_enter(text: &str) -> &str {
 
 /// The text to write, and whether Enter is to follow it.
 pub fn process_ending(raw: &str, lang: &str, options: Options, words: &[Word], snippets: &[Snippet]) -> (String, bool) {
+    written(raw, lang, options, words, snippets, smart::format)
+}
+
+/// [`process`] for the words up to some point of a longer text: a spoken command they end with is left as words.
+pub fn process_part(raw: &str, lang: &str, options: Options, words: &[Word], snippets: &[Snippet]) -> String {
+    written(raw, lang, options, words, snippets, smart::format_part).0
+}
+
+fn written(
+    raw: &str,
+    lang: &str,
+    options: Options,
+    words: &[Word],
+    snippets: &[Snippet],
+    format: fn(&str) -> String,
+) -> (String, bool) {
     let mut text = if options.cleanup { cleaned(raw, lang, options.formats(lang)) } else { raw.trim().to_string() };
     let mut enter = false;
     if options.enters(lang)
@@ -225,7 +277,7 @@ pub fn process_ending(raw: &str, lang: &str, options: Options, words: &[Word], s
         (text, enter) = (rest.to_string(), true);
     }
     if options.formats(lang) {
-        text = smart::format(&text);
+        text = format(&text);
     }
     (apply_snippets(&apply_dictionary(&text, words), snippets), enter)
 }
@@ -252,6 +304,27 @@ mod tests {
         assert_eq!(clean("Do you know the answer?", "en"), "Do you know the answer?");
         assert_eq!(clean("The umbrella is in the drum.", "en"), "The umbrella is in the drum.");
         assert_eq!(clean("Um.", "en"), "");
+    }
+
+    #[test]
+    fn a_filler_hands_on_its_capital_and_leaves_the_full_stop() {
+        for (said, written) in [
+            ("That was lovely. Uh, will they paint it?", "That was lovely. Will they paint it?"),
+            ("Is it done? Um, uh, not yet.", "Is it done? Not yet."),
+            ("Done. Uh, iPhone next.", "Done. iPhone next."),
+            ("It is really fine, hmm.", "It is really fine."),
+            ("It is really fine, um. We can go.", "It is really fine. We can go."),
+            ("That is all. Um", "That is all."),
+            ("That is all. Um.", "That is all."),
+            ("That is all. Um...", "That is all."),
+            ("Is it fine, hmm?", "Is it fine?"),
+            // in the middle of a sentence nothing gets a capital or a full stop
+            ("Meet at 3 p.m. um, tomorrow.", "Meet at 3 p.m. tomorrow."),
+            ("I need, um. the report.", "I need the report."),
+        ] {
+            assert_eq!(clean(said, "en"), written, "{said}");
+            assert_eq!(cleaned(said, "en", true), written, "{said}");
+        }
     }
 
     #[test]
