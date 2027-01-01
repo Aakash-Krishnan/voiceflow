@@ -35,6 +35,32 @@ const NEVER_AFTER_BULLET: &str = "this these that those it them";
 /// Words after "bullet point" that make it part of a sentence.
 const AFTER_BULLET: &str = "is are was were will would should can could has have had does do of list lists about \
     in on that which and or format style form support summary presentation";
+/// What the recognizers write for "bullet point" when they mishear it. It counts only where the two words stand alone,
+/// between punctuation. Left out, as each may well be a sentence or a name of its own: "brief points", "brief pond",
+/// "unit points", "unit pond", "billet pond", "gillette pond", "millet pond" and "pullet pond".
+const MISHEARD: [&str; 21] = [
+    "brief point",
+    "brief pawn",
+    "bullet pawn",
+    "bullet pond",
+    "bullets point",
+    "bullets pawn",
+    "bullets pond",
+    "billet point",
+    "billet points",
+    "billet pawn",
+    "gillette point",
+    "gillette points",
+    "gillette pawn",
+    "millet point",
+    "millet points",
+    "millet pawn",
+    "pullet point",
+    "pullet points",
+    "pullet pawn",
+    "unit point",
+    "unit pawn",
+];
 /// Hesitations, as cleanup knows them.
 const FILLERS: &str = "um umm uh uhh erm uhm hmm";
 
@@ -481,26 +507,80 @@ enum Cue {
     More,
 }
 
-/// The words "bullet point" as written: how many words the cue is, if the word at `i` begins one.
-fn cue_length(text: &[Word], i: usize) -> usize {
-    if text[i].core() == "bulletpoint" { 1 } else { 2 }
+/// How the cue for a list item was written.
+#[derive(Clone, Copy, PartialEq)]
+enum Said {
+    /// "Bullet point".
+    One,
+    /// "Bullet points", which is also how one talks about them.
+    Many,
+    /// One of [`MISHEARD`].
+    Misheard,
 }
 
-/// The words "bullet point" with an item after them, unless they are clearly part of a sentence.
-fn bullet_words(text: &[Word], i: usize, complete: bool) -> Cue {
+/// Whether punctuation, or the start of the text, sets the word at `i` apart from what comes before.
+fn apart_before(text: &[Word], i: usize) -> bool {
+    i == 0 || !text[i - 1].punct().is_empty()
+}
+
+fn misheard(first: &Word, second: &Word) -> bool {
+    let (first, second) = (first.core(), second.core());
+    MISHEARD.iter().any(|m| m.split_once(' ') == Some((first.as_str(), second.as_str())))
+}
+
+/// The cue that begins at the word at `i`, and how many words it is.
+fn said_at(text: &[Word], i: usize) -> Option<(Said, usize)> {
     let word = &text[i];
-    let length = cue_length(text, i);
-    let begins = word.core() == "bulletpoint" || (word.core() == "bullet" && word.punct().is_empty());
-    if !begins || leads_to(text, i, DETERMINERS) {
+    match word.core().as_str() {
+        "bulletpoint" => return Some((Said::One, 1)),
+        "bulletpoints" => return Some((Said::Many, 1)),
+        _ => {}
+    }
+    let next = text.get(i + 1).filter(|_| word.punct().is_empty())?;
+    match (word.core().as_str(), next.core().as_str()) {
+        ("bullet", "point") => Some((Said::One, 2)),
+        ("bullet", "points") => Some((Said::Many, 2)),
+        _ => misheard(word, next).then_some((Said::Misheard, 2)),
+    }
+}
+
+/// Whether the word at `i` is the last and could be the first of a cue.
+fn begins_cue(text: &[Word], i: usize) -> bool {
+    let word = &text[i];
+    let core = word.core();
+    let could = || MISHEARD.iter().any(|m| m.split_once(' ').is_some_and(|(first, _)| first == core));
+    i + 1 == text.len() && word.punct().is_empty() && (core == "bullet" || (apart_before(text, i) && could()))
+}
+
+/// The words "bullet point", or what is taken for them, unless they are clearly part of a sentence.
+fn bullet_words(text: &[Word], i: usize, complete: bool) -> Cue {
+    if leads_to(text, i, DETERMINERS) {
         return Cue::No;
     }
     let open = if complete { Cue::No } else { Cue::More };
-    let Some(point) = text.get(i + length - 1) else { return open };
-    if (length == 2 && point.core() != "point") || !matches!(point.punct(), "" | "." | "," | ":") {
+    let Some((said, length)) = said_at(text, i) else {
+        return if begins_cue(text, i) { open } else { Cue::No };
+    };
+    let point = &text[i + length - 1];
+    let stands = match said {
+        Said::One => true,
+        Said::Many => apart_before(text, i),
+        Said::Misheard => apart_before(text, i) && !point.punct().is_empty(),
+    };
+    if !stands || !matches!(point.punct(), "" | "." | "," | ":") {
         return Cue::No;
     }
     let after = i + length;
-    let Some(item) = text.get(after) else { return open };
+    let Some(item) = text.get(after) else {
+        // Nothing follows: the item is still to be spoken. "Bullet points" must be set apart on both sides.
+        // Only punctuation or the start sets it apart from being the last words of a sentence: "about bullet point."
+        let stays = !apart_before(text, i) || (said == Said::Many && point.punct().is_empty());
+        return match (complete, stays) {
+            (false, _) => Cue::More,
+            (true, false) => Cue::Yes,
+            (true, true) => Cue::No,
+        };
+    };
     if item.is(NEVER_AFTER_BULLET) || (point.punct().is_empty() && item.is(AFTER_BULLET)) {
         return Cue::No;
     }
@@ -520,10 +600,20 @@ fn bullet_words(text: &[Word], i: usize, complete: bool) -> Cue {
 /// "Bullet point" asking for a list item. `listed`: a list is under way.
 fn bullet(text: &[Word], i: usize, listed: bool, complete: bool) -> Cue {
     let cue = bullet_words(text, i, complete);
-    if matches!(cue, Cue::No) || listed || i == 0 || !text[i - 1].punct().is_empty() {
+    if matches!(cue, Cue::No) {
         return cue;
     }
-    // In the middle of a sentence, a list begins only if another item follows soon.
+    let Some((said, length)) = said_at(text, i) else { return cue };
+    // Not after the end of a sentence, a colon or nothing: it may be one of several things being listed in a sentence,
+    // as in "charts, bullet points, and photos".
+    let in_sentence = i > 0 && !text[i - 1].ends_sentence() && !text[i - 1].punct().ends_with(':');
+    // "Bullet points" with nothing setting it off from what follows.
+    let runs_on = said == Said::Many && text[i + length - 1].punct().is_empty();
+    // In a list that is under way, the singular needs no more than that.
+    if (listed && (said == Said::One || !in_sentence)) || !(in_sentence || runs_on) {
+        return cue;
+    }
+    // Then a list begins only if another item follows soon.
     if leads_to(text, i, VERB_BEFORE_BULLET) {
         return Cue::No;
     }
@@ -532,7 +622,7 @@ fn bullet(text: &[Word], i: usize, listed: bool, complete: bool) -> Cue {
     }
     let reach = i + 3 + REACH;
     let another =
-        (i + 3..=reach).take_while(|&j| j < text.len()).any(|j| matches!(bullet_words(text, j, complete), Cue::Yes));
+        (i + 2..=reach).take_while(|&j| j < text.len()).any(|j| matches!(bullet_words(text, j, complete), Cue::Yes));
     if another {
         Cue::Yes
     } else if !complete && text.len() <= reach + 4 {
@@ -543,16 +633,23 @@ fn bullet(text: &[Word], i: usize, listed: bool, complete: bool) -> Cue {
 }
 
 /// "New line" or "New paragraph" as a command: the number of line breaks and of words. It must be set apart by
-/// punctuation on both sides, or "Samsung's new line." would lose its words.
+/// punctuation on both sides, or "Samsung's new line." would lose its words. At the start of a text it counts only if
+/// it is all there is.
 fn line_break(text: &[Word], i: usize, complete: bool) -> (Cue, usize, usize) {
     let no = (Cue::No, 0, 0);
     let word = &text[i];
-    if i == 0 || text[i - 1].punct().is_empty() {
+    if !apart_before(text, i) {
         return no;
     }
     let set_apart = |w: &Word| matches!(w.punct(), "." | "," | ";" | ":" | "!");
+    // At the start, with words after it, the command stays words. Until more comes, that isn't known.
+    let found = |breaks, length| match (i == 0, i + length == text.len(), complete) {
+        (true, false, _) => (Cue::No, 0, 0),
+        (true, true, false) => (Cue::More, 0, 0),
+        _ => (Cue::Yes, breaks, length),
+    };
     if word.core() == "newline" {
-        return if set_apart(word) { (Cue::Yes, 1, 1) } else { no };
+        return if set_apart(word) { found(1, 1) } else { no };
     }
     if word.core() != "new" || !word.punct().is_empty() {
         return no;
@@ -563,7 +660,7 @@ fn line_break(text: &[Word], i: usize, complete: bool) -> (Cue, usize, usize) {
         "paragraph" => 2,
         _ => return no,
     };
-    if set_apart(what) { (Cue::Yes, breaks, 2) } else { no }
+    if set_apart(what) { found(breaks, 2) } else { no }
 }
 
 /// Where in `words`, from the word at `open` on, a spoken line break or list item may still turn out differently once
@@ -581,8 +678,11 @@ pub fn unsettled_cue(words: &[&str], open: usize) -> Option<usize> {
             "new" => next.is_some_and(|n| matches!(n.core().as_str(), "line" | "paragraph") && !apart(n)),
             "bulletpoints" => i >= open,
             "bulletpoint" => i >= open && all[i].punct().is_empty(),
-            "bullet" => next.is_some_and(|n| n.core() == "points" || (n.core() == "point" && n.punct().is_empty())),
-            _ => false,
+            "bullet" if next.is_some_and(|n| matches!(n.core().as_str(), "point" | "points")) => {
+                next.is_some_and(|n| n.core() == "points" || n.punct().is_empty())
+            }
+            // A mishearing counts once punctuation follows it, which may still come.
+            _ => apart_before(&all, i) && next.is_some_and(|n| n.punct().is_empty() && misheard(&all[i], n)),
         }
     })
 }
@@ -618,8 +718,9 @@ fn close_item(out: &mut [Word]) {
     }
 }
 
-/// Lists and line breaks.
-fn lay_out(text: &[Word], complete: bool) -> String {
+/// Lists and line breaks. `ending`: a command that the text ends with is carried out, so that a list item or a new line
+/// can be asked for in one dictation and spoken in the next.
+fn lay_out(text: &[Word], complete: bool, ending: bool) -> String {
     let (items, end) = numbered(text, complete);
     let mut items = items.into_iter().peekable();
     let mut out: Vec<Word> = Vec::new();
@@ -640,20 +741,22 @@ fn lay_out(text: &[Word], complete: bool) -> String {
             continue;
         }
         match bullet(text, i, bulleted, complete) {
-            Cue::Yes => {
+            Cue::Yes if ending || said_at(text, i).is_some_and(|(_, length)| i + length < text.len()) => {
                 if bulleted && single {
                     close_item(&mut out);
                 }
                 (breaks, marker, bulleted, single) = (breaks.max(1), Some("-".into()), true, true);
-                i += cue_length(text, i);
+                i += said_at(text, i).map_or(1, |(_, length)| length);
                 continue;
             }
             Cue::More => break,
-            Cue::No => {}
+            _ => {}
         }
         match line_break(text, i, complete) {
-            // With nothing before it, the words stay: a text can't begin with a line break.
-            (Cue::Yes, lines, length) if !out.is_empty() => {
+            // With nothing before it but words after it, the command stays words.
+            (Cue::Yes, lines, length)
+                if i + length < text.len() && !out.is_empty() || i + length == text.len() && ending =>
+            {
                 capital |= out.last().is_some_and(Word::ends_sentence);
                 // The list is over.
                 if lines == 2 && bulleted && single {
@@ -688,25 +791,38 @@ fn lay_out(text: &[Word], complete: bool) -> String {
         i += 1;
     }
     // The end of the text, or of what is decided of it: a full stop left off here can still be added.
-    if bulleted && single {
+    // Not what came before an item that is only begun: that was closed when the item was asked for, if it was one.
+    if bulleted && single && marker.is_none() {
         close_item(&mut out);
+    }
+    // A command the text ends with: the item, or the new line, is begun.
+    let sep = |out: &[Word]| if out.is_empty() { String::new() } else { "\n".repeat(breaks) };
+    if let Some(marker) = marker {
+        out.push(Word { sep: sep(&out), text: marker + " " });
+    } else if breaks > 0 && complete {
+        out.push(Word { sep: "\n".repeat(breaks), text: String::new() });
     }
     out.iter().flat_map(|w| [w.sep.as_str(), w.text.as_str()]).collect()
 }
 
-fn apply(text: &str, complete: bool) -> String {
+fn apply(text: &str, complete: bool, ending: bool) -> String {
     let (corrected, waiting) = correct(words(text), complete);
-    lay_out(&corrected, complete && !waiting)
+    lay_out(&corrected, complete && !waiting, ending)
 }
 
 /// The whole text, formatted.
 pub fn format(text: &str) -> String {
-    apply(text, true)
+    apply(text, true, true)
+}
+
+/// [`format`] for the words up to some point of a longer text: a command they end with is left as words.
+pub fn format_part(text: &str) -> String {
+    apply(text, true, false)
 }
 
 /// The formatted beginning of a text of which more may follow.
 pub fn start(text: &str) -> String {
-    apply(text, false)
+    apply(text, false, true)
 }
 
 #[cfg(test)]
@@ -714,7 +830,28 @@ pub(crate) mod tests {
     use super::*;
     use crate::text::{Options, process};
 
-    pub const CHANGED: [(&str, &str); 33] = [
+    pub const CHANGED: [(&str, &str); 54] = [
+        ("Bullet point.", "- "),
+        ("bullet point", "- "),
+        ("Bulletpoint", "- "),
+        ("Bulletpoints.", "- "),
+        ("Bullet points.", "- "),
+        ("Brief point.", "- "),
+        ("Bullet pawn.", "- "),
+        ("Gillette pawn.", "- "),
+        ("Millet point.", "- "),
+        ("Unit point.", "- "),
+        ("Things to buy. Bullet point.", "Things to buy.\n- "),
+        ("Things to buy. Gillette pawn.", "Things to buy.\n- "),
+        ("Things to buy. Bullet points, milk. Bullet points, eggs.", "Things to buy.\n- Milk\n- Eggs"),
+        ("Bullet points milk. Bullet points eggs.", "- Milk\n- Eggs"),
+        ("Gillette pawn, milk. Billet point, eggs.", "- Milk\n- Eggs"),
+        ("Some tools. Unit point. Lamp, bullet point, rope.", "Some tools.\n- Lamp\n- Rope"),
+        ("New line.", "\n"),
+        ("New paragraph.", "\n\n"),
+        ("Newline.", "\n"),
+        ("Thanks for this. New line.", "Thanks for this.\n"),
+        ("Bye. New line. New paragraph.", "Bye.\n\n"),
         ("Things to buy. Bulletpoint milk. Bulletpoint eggs.", "Things to buy.\n- Milk\n- Eggs"),
         ("Come on Thursday. No, Friday.", "Come on Friday."),
         ("Come on Thursday. Actually, Friday. See you.", "Come on Friday. See you."),
@@ -762,7 +899,29 @@ pub(crate) mod tests {
         ("Number one, speed. Number 2, cost.", "1. Speed.\n2. Cost."),
     ];
 
-    pub const UNCHANGED: [&str; 59] = [
+    pub const UNCHANGED: [&str; 79] = [
+        "Our deck has charts, bullet points, and photos.",
+        "Should I use tables, bullet points, or charts?",
+        "Our deck has charts, bullet point, and photos.",
+        "Should I use a table, bullet point, or chart?",
+        "We tried tables, gillette pawn, and photos.",
+        "Bullet points are fine, and so, bullet points, are tables.",
+        "Things to buy bullet point milk bullet point.",
+        "Bullet points are useful.",
+        "Bullet points is what I need.",
+        "Bullet points is when the soup gets warm, then we eat.",
+        "Use bullet points.",
+        "Add bullet points to the slide.",
+        "Great bullet points.",
+        "Brief point of order.",
+        "A brief point.",
+        "The unit point, as we call it, is small.",
+        "Brief points.",
+        "Unit points.",
+        "Millet pond.",
+        "We walked to Gillette pond.",
+        "He sold me a millet pawn yesterday.",
+        "I like that bullet point.",
         "Are you free on Thursday? No, Friday.",
         "Come on Thursday. No, Friday at noon works.",
         "Please bulletpoint these.",
@@ -816,8 +975,6 @@ pub(crate) mod tests {
         "Can you add bullet point support? See bullet point 3.",
         "We are hiring new line managers.",
         "Is that a new paragraph?",
-        "New line.",
-        "Bullet point.",
         "First, open it. Then we talk about other things for a very long while so that the next part is far away from \
          the start of it all and more. Second, close it.",
         "Yes, I mean it. No, really.",
@@ -833,7 +990,36 @@ pub(crate) mod tests {
         }
         assert_eq!(format("Friday, no, Saturday, no, Sunday."), "Sunday.");
         assert_eq!(format("Bye. New paragraph. New line. Sam."), "Bye.\n\nSam.");
-        assert_eq!(format("Thanks for this. New line."), "Thanks for this.");
+    }
+
+    #[test]
+    fn the_last_words_of_an_item_are_not_taken_for_a_command() {
+        assert_eq!(
+            format("Bullet point buy milk. Bullet point ask Sam about bullet point."),
+            "- Buy milk\n- Ask Sam about bullet point"
+        );
+    }
+
+    #[test]
+    fn a_command_at_the_end_of_only_part_of_a_text_stays_words() {
+        for text in ["Things to buy. Bullet point.", "Thanks. New line.", "Bullet point.", "New paragraph."] {
+            assert_eq!(format_part(text), text);
+        }
+    }
+
+    #[test]
+    fn a_command_is_held_while_words_may_still_follow() {
+        for (beginning, given) in [
+            ("Bullet point.", ""),
+            ("Brief", ""),
+            ("Brief point", "Brief point"),
+            ("Brief point,", ""),
+            ("Brief point of order.", "Brief point of order."),
+            ("New line.", ""),
+            ("Thanks. Gillette", "Thanks."),
+        ] {
+            assert_eq!(start(beginning), given, "{beginning}");
+        }
     }
 
     #[test]

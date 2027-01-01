@@ -8,6 +8,7 @@ use super::{Sink, button, chosen, running};
 use crate::{
     button as click,
     hold::{self, Key, Machine, Reply},
+    log,
 };
 use std::{
     cell::RefCell,
@@ -142,7 +143,8 @@ fn run(sink: Sink, started: mpsc::Sender<bool>) {
     // The hook is called from inside GetMessageW.
     // SAFETY: the pointer is valid for the call.
     while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
-        match message.message {
+        // A panic must not end the thread, and push to talk with it.
+        let handled = log::survive("keyboard watcher", || match message.message {
             WM_TIMER => {
                 if with(Watcher::tick).unwrap_or(false) {
                     send(&[(NOTHING, false, false), (NOTHING, true, false)]);
@@ -161,6 +163,14 @@ fn run(sink: Sink, started: mpsc::Sender<bool>) {
                 }
             }
             _ => {}
+        });
+        if !handled {
+            // What was under way is ended, so that it doesn't go on for ever.
+            with(|w| {
+                let action = w.machine.reset();
+                w.act(action);
+                w.retime();
+            });
         }
     }
     THREAD.store(0, Ordering::Release);

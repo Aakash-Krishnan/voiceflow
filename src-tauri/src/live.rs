@@ -8,8 +8,8 @@ use crate::{
     text::{self, Options, Snippet, Word},
 };
 
-/// Open words this close to the end are still likely to change.
-const UNSURE: usize = 3;
+/// An open word has settled once this many updates in a row have had it, and all before it, at the same place.
+const AGREE: usize = 3;
 /// How many of the last words given out are compared to find where to carry on. Without a limit, one word revised
 /// early in a long dictation would have all of it compared with itself, several times a second.
 const WINDOW: usize = 100;
@@ -28,6 +28,8 @@ pub struct Update {
     pub committed: Vec<Piece>,
     /// Words after them that may still change.
     pub open: Vec<Piece>,
+    /// Words after those that are only shown, never typed: a better recognizer has yet to write them.
+    pub shown: Vec<Piece>,
 }
 
 pub fn join<'a>(pieces: impl IntoIterator<Item = &'a Piece>) -> String {
@@ -180,8 +182,8 @@ pub struct Live {
     options: Options,
     words: Vec<Word>,
     snippets: Vec<Snippet>,
-    /// All words of the update before.
-    before: Vec<String>,
+    /// All words of the updates before, the latest first.
+    before: [Vec<String>; AGREE - 1],
     /// What has been given out.
     typed: Vec<Token>,
     /// With formatting, the recognized words that the text given out was made from. Where to carry on is found by
@@ -191,7 +193,15 @@ pub struct Live {
 
 impl Live {
     pub fn new(lang: &str, options: Options, words: Vec<Word>, snippets: Vec<Snippet>) -> Self {
-        Self { lang: lang.into(), options, words, snippets, before: Vec::new(), typed: Vec::new(), seen: Vec::new() }
+        Self {
+            lang: lang.into(),
+            options,
+            words,
+            snippets,
+            before: Default::default(),
+            typed: Vec::new(),
+            seen: Vec::new(),
+        }
     }
 
     /// The language turned out to be `lang`. Before the first words.
@@ -201,21 +211,19 @@ impl Live {
 
     /// The text that has settled since the last call, with the space before it.
     pub fn update(&mut self, update: &Update) -> String {
-        let open = &update.open[..update.open.len().saturating_sub(UNSURE)];
-        let same = open
-            .iter()
-            .enumerate()
-            .take_while(|(i, p)| self.before.get(update.committed.len() + i) == Some(&p.text))
-            .count();
-        let mut settled: Vec<&Piece> = update.committed.iter().chain(&open[..same]).collect();
+        let had = |i: usize, text: &String| self.before.iter().all(|words| words.get(i) == Some(text));
+        let same = update.open.iter().enumerate().take_while(|(i, p)| had(update.committed.len() + i, &p.text)).count();
+        let mut settled: Vec<&Piece> = update.committed.iter().chain(&update.open[..same]).collect();
         // A spoken line break or list item waits until its punctuation is final: typed as words, it can't be undone.
         if self.options.formats(&self.lang) {
-            let words: Vec<&str> = update.committed.iter().chain(&update.open).map(|p| p.text.as_str()).collect();
+            let all = update.committed.iter().chain(&update.open).chain(&update.shown);
+            let words: Vec<&str> = all.map(|p| p.text.as_str()).collect();
             if let Some(at) = smart::unsettled_cue(&words, update.committed.len()) {
                 settled.truncate(at);
             }
         }
-        self.before = update.committed.iter().chain(&update.open).map(|p| p.text.clone()).collect();
+        self.before.rotate_right(1);
+        self.before[0] = update.committed.iter().chain(&update.open).map(|p| p.text.clone()).collect();
         let target = tokens(&self.processed_start(&settled));
         let raw = join(settled.iter().copied());
         let typed = self.typed.len();
@@ -229,7 +237,7 @@ impl Live {
 
     /// What to show for an update: the text given out, and the words after it that may still change.
     pub fn preview(&self, update: &Update) -> (String, String) {
-        let raw = join(update.committed.iter().chain(&update.open));
+        let raw = join(update.committed.iter().chain(&update.open).chain(&update.shown));
         let target = tokens(&text::process(&raw, &self.lang, self.options, &self.words, &self.snippets));
         let rest = &target[self.place(&raw, &target)..];
         let written = |t: &[Token]| {
@@ -246,13 +254,19 @@ impl Live {
 
     /// What is still missing, now that `raw` is the whole recognized text.
     pub fn finish(&mut self, raw: &str) -> String {
-        let target = tokens(&text::process(raw, &self.lang, self.options, &self.words, &self.snippets));
-        self.give(raw, &target)
+        let all = text::process(raw, &self.lang, self.options, &self.words, &self.snippets);
+        // The space after a list marker that ends the text, or a line break asked for at the end: no word carries it.
+        self.give(raw, &tokens(&all)) + &all[all.trim_end().len()..]
     }
 
     /// For a beginning of the recognized words, whose end is not the end of the dictation.
     fn inside(&self) -> Options {
         Options { press_enter: false, ..self.options }
+    }
+
+    /// The formatted text of some of the recognized words, which more follow.
+    fn part(&self, raw: &str) -> String {
+        text::process_part(raw, &self.lang, self.inside(), &self.words, &self.snippets)
     }
 
     /// [`text::process`] for the beginning of a text: ends whose outcome depends on what follows are left off.
@@ -265,9 +279,8 @@ impl Live {
             let is = |back: usize, what: &str| word(back).is_some_and(|w| w.eq_ignore_ascii_case(what));
             let comma = |back: usize| word(back).is_some_and(|w| w.ends_with(','));
             // A filler may follow a comma and take it away; "..." only goes when it ends the text.
-            let filler = english
-                && self.options.smart_format
-                && word(1).is_some_and(|w| listed("um umm uh uhh erm uhm hmm", &key(w)));
+            // Whether it leaves a full stop behind depends on what follows.
+            let filler = english && word(1).is_some_and(|w| listed("um umm uh uhh erm uhm hmm", &key(w)));
             if filler || comma(1) || word(1).is_some_and(|w| w.ends_with("...") || w.ends_with('…')) {
                 n -= 1;
             // ", you know," is a filler
@@ -313,7 +326,7 @@ impl Live {
             place += 1;
         }
         let dealt = join(&spoken(&said[..place]));
-        let whole = tokens(&text::process(&dealt, &self.lang, self.inside(), &self.words, &self.snippets));
+        let whole = tokens(&self.part(&dealt));
         // A word to come may have ruled out what was done to the end, such as a correction. Then `whole` is not how
         // `target` begins, or `target` does not go on with the next recognized word.
         let goes_on = match (target.get(whole.len()), said.get(place)) {
@@ -346,9 +359,7 @@ impl Live {
     /// what they become is taken off again. A snippet or the dictionary may make that other words than those said.
     /// Nothing if the rest still does not begin `target`.
     fn with_context(&self, said: &[Token], place: usize, more: usize, target: &[Token]) -> Option<usize> {
-        let made = |words: &[Token]| {
-            tokens(&text::process(&join(&spoken(words)), &self.lang, self.inside(), &self.words, &self.snippets))
-        };
+        let made = |words: &[Token]| tokens(&self.part(&join(&spoken(words))));
         let context = made(said.get(place..place + more)?);
         let whole = made(&said[..place + more]);
         let (rest, end) = whole.split_at(whole.len().checked_sub(context.len())?);
@@ -381,7 +392,7 @@ impl Live {
         let least = said.len().saturating_sub(HELD);
         let found = (least + 1..=said.len()).rev().find(|&n| {
             let text = join(&spoken(&said[..n]));
-            ends_alike(&tokens(&text::process(&text, &self.lang, self.inside(), &self.words, &self.snippets)))
+            ends_alike(&tokens(&self.part(&text)))
         });
         let last = || said.iter().rposition(|t| Some(&name(t)) == wanted.first()).map(|i| i + 1);
         let n = found.or_else(last).unwrap_or(said.len());
@@ -473,7 +484,7 @@ mod tests {
     }
 
     fn update(committed: &str, open: &str) -> Update {
-        Update { committed: pieces(committed), open: pieces(open) }
+        Update { committed: pieces(committed), open: pieces(open), ..Default::default() }
     }
 
     fn word(word: &str, heard: Option<&str>) -> Word {
@@ -497,20 +508,55 @@ mod tests {
         Live::new("en", OPTIONS, words, snippets)
     }
 
-    /// Feeds `raw` one word at a time, each state twice, committing sentences once two more words follow.
+    /// Feeds `raw` one word at a time, each state as often as it takes to settle, committing sentences once two more
+    /// words follow.
     fn replay(live: &mut Live, raw: &str, commit: bool) -> Vec<String> {
         let all = pieces(raw);
         let mut given = Vec::new();
         for n in 1..=all.len() {
             let done = (0..n.saturating_sub(2)).rev().find(|&i| commit && all[i].text.ends_with(['.', '?', '!', '。']));
             let done = done.map_or(0, |i| i + 1);
-            let state = Update { committed: all[..done].to_vec(), open: all[done..n].to_vec() };
-            given.push(live.update(&state));
-            given.push(live.update(&state));
+            let state = Update { committed: all[..done].to_vec(), open: all[done..n].to_vec(), ..Default::default() };
+            for _ in 0..AGREE {
+                given.push(live.update(&state));
+            }
         }
         given.push(live.finish(&join(&all)));
         given.retain(|g| !g.is_empty());
         given
+    }
+
+    #[test]
+    fn typing_adds_up_where_a_filler_leaves_a_capital_or_a_full_stop() {
+        for raw in [
+            "This is working. Uh, can you make it?",
+            "It is really fine, hmm. We can go now and then some.",
+            "We can go now um. Then we left the office.",
+            "I need um. the report before lunch today please.",
+            "It is really fine, hmm.",
+            "That is all. Um",
+            "Come on Thursday. Um, no, Friday. Thanks a lot.",
+        ] {
+            for commit in [true, false] {
+                for smart_format in [true, false] {
+                    let mut live = live();
+                    live.options = Options { smart_format, ..OPTIONS };
+                    let given = replay(&mut live, raw, commit);
+                    let whole = text::process(raw, "en", live.options, &live.words, &live.snippets);
+                    assert_eq!(given.concat(), whole, "{raw} {commit} {smart_format}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn words_only_to_be_shown_are_previewed_and_never_typed() {
+        let mut live = live();
+        let update = Update { committed: pieces("We met today."), shown: pieces("then we left"), ..Default::default() };
+        let mut typed = live.update(&update);
+        typed += &live.update(&update);
+        assert_eq!(typed, "We met today.");
+        assert_eq!(live.preview(&update), ("We met today.".into(), " then we left".into()));
     }
 
     #[test]
@@ -616,8 +662,12 @@ mod tests {
                 for split in 0..=all.len() {
                     let mut live = live();
                     live.snippets = vec![snippet("my arrow", body)];
-                    let mut given = live.update(&Update { committed: all[..split].to_vec(), open: Vec::new() });
-                    given += &live.update(&Update { committed: all.clone(), open: Vec::new() });
+                    let mut given = live.update(&Update {
+                        committed: all[..split].to_vec(),
+                        open: Vec::new(),
+                        ..Default::default()
+                    });
+                    given += &live.update(&Update { committed: all.clone(), open: Vec::new(), ..Default::default() });
                     given += &live.finish(raw);
                     let whole = text::process(raw, "en", live.options, &live.words, &live.snippets);
                     assert_eq!(given, whole, "{split}");
@@ -685,8 +735,13 @@ mod tests {
                     let whole = text::process(&raw, "en", live.options, &live.words, &live.snippets);
                     for split in 0..=all.len() {
                         live = fresh();
-                        let mut given = live.update(&Update { committed: all[..split].to_vec(), open: Vec::new() });
-                        given += &live.update(&Update { committed: all.clone(), open: Vec::new() });
+                        let mut given = live.update(&Update {
+                            committed: all[..split].to_vec(),
+                            open: Vec::new(),
+                            ..Default::default()
+                        });
+                        given +=
+                            &live.update(&Update { committed: all.clone(), open: Vec::new(), ..Default::default() });
                         given += &live.finish(&raw);
                         assert_eq!(given, whole, "{raw} at once, {split}, {body:?}");
                     }
@@ -732,13 +787,17 @@ mod tests {
         }
     }
 
-    /// Interim states, each sent twice, then the final text.
+    /// One state, as often as it takes to settle: what that gives.
+    fn settled(live: &mut Live, state: &Update) -> String {
+        (0..AGREE).map(|_| live.update(state)).collect()
+    }
+
+    /// Interim states, each until it has settled, then the final text.
     fn revised(interim: &[&str], last: &str) -> String {
         let mut live = live();
         let mut typed = String::new();
         for open in interim {
-            typed += &live.update(&update("", open));
-            typed += &live.update(&update("", open));
+            typed += &settled(&mut live, &update("", open));
         }
         typed + &live.finish(last)
     }
@@ -954,8 +1013,7 @@ mod tests {
             let mut live = Live::new("en", OPTIONS, Vec::new(), Vec::new());
             let mut typed = String::new();
             for state in &states {
-                typed += &live.update(&update("", state));
-                typed += &live.update(&update("", state));
+                typed += &settled(&mut live, &update("", state));
             }
             typed += &live.finish(&last);
             let (have, wanted) = (content(&typed), content(&text::process(&last, "en", OPTIONS, &[], &[])));
@@ -973,6 +1031,21 @@ mod tests {
     }
 
     #[test]
+    fn a_command_at_the_end_is_typed_when_the_dictation_ends() {
+        for (raw, typed) in [
+            ("Bullet point.", "- "),
+            ("New line.", "\n"),
+            ("New paragraph.", "\n\n"),
+            ("Things to buy. Bullet point.", "Things to buy.\n- "),
+            ("Thanks. New line.", "Thanks.\n"),
+        ] {
+            for commit in [true, false] {
+                assert_eq!(replay(&mut live(), raw, commit).concat(), typed, "{raw} {commit}");
+            }
+        }
+    }
+
+    #[test]
     fn a_correction_is_typed_only_in_its_final_form() {
         let mut live = live();
         let given = replay(&mut live, "The call is at 3 PM, sorry, 4 PM tomorrow.", false);
@@ -981,13 +1054,62 @@ mod tests {
     }
 
     #[test]
-    fn text_arrives_while_speaking_without_the_last_words() {
+    fn a_word_is_typed_once_three_updates_in_a_row_have_it() {
         let mut live = live();
         assert_eq!(live.update(&update("", "Can you send me the report")), "");
-        assert_eq!(live.update(&update("", "Can you send me the report before")), "Can you send me");
-        assert_eq!(live.update(&update("", "Can you send me the report before lunch")), " the");
+        assert_eq!(live.update(&update("", "Can you send me the report before")), "");
+        assert_eq!(live.update(&update("", "Can you send me the report before lunch")), "Can you send me the report");
+        // two of the last three differ
+        assert_eq!(live.update(&update("", "Can you send me the report before launch")), " before");
+        assert_eq!(live.update(&update("", "Can you send me the report before lunch today")), "");
         // committed words go at once
-        assert_eq!(live.update(&update("Can you send me the report before lunch.", "")), " report before lunch.");
+        assert_eq!(live.update(&update("Can you send me the report before lunch.", "")), " lunch.");
+    }
+
+    /// As English Plus gives words out: any number of them, with the next ones only shown.
+    #[test]
+    fn words_given_out_up_to_any_word_add_up_to_the_final_text() {
+        for raw in [
+            "Yesterday I spent most of the day on the dashboard. The charts load much faster now.",
+            "Ask Priyankara Gunathan to push to github today and tell the team about it.",
+            "Here is my calendar link for next week. My sign off",
+            "Send it to my email address please and then to my email.",
+            "Um, we met on Thursday, um, no, Friday. Then, you know, we left.",
+            "Things to buy, bullet point milk, bullet point eggs. Thanks. New line. My sign off",
+            "Hi Sam. New line. Thanks for the update. New paragraph. See you on Monday.",
+            "It is really fine, hmm. We can go now and then some.",
+            "Sounds good, press enter",
+        ]
+        .into_iter()
+        .chain(smart::tests::CHANGED.map(|(said, _)| said))
+        .chain(smart::tests::UNCHANGED)
+        {
+            let all = pieces(raw);
+            for press_enter in [false, true] {
+                // every word, and every second and third, so that a prefix grows by more than one too
+                for step in 1..=3 {
+                    let mut live = live();
+                    live.options = Options { press_enter, ..OPTIONS };
+                    if smart::tests::UNCHANGED.contains(&raw) || smart::tests::CHANGED.iter().any(|c| c.0 == raw) {
+                        live.words.clear();
+                        live.snippets.clear();
+                    }
+                    let mut given = String::new();
+                    for n in (1..all.len()).step_by(step) {
+                        // the last word of a pass is never given out, so there is always one to show
+                        let state = Update {
+                            committed: all[..n].to_vec(),
+                            shown: all[n..(n + 1 + step % 2).min(all.len())].to_vec(),
+                            ..Default::default()
+                        };
+                        given += &live.update(&state);
+                    }
+                    given += &live.finish(raw);
+                    let whole = text::process(raw, "en", live.options, &live.words, &live.snippets);
+                    assert_eq!(given, whole, "{raw} {step} {press_enter}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -1007,12 +1129,10 @@ mod tests {
     #[test]
     fn a_revised_word_is_neither_repeated_nor_followed_by_a_gap() {
         let mut live = live();
-        live.update(&update("", "Open the component and react. Now then"));
-        let first = live.update(&update("", "Open the component and react. Now then please go"));
+        let first = settled(&mut live, &update("", "Open the component and react. Now"));
         assert_eq!(first, "Open the component and react. Now");
         // "react. Now" was "rename the" after all
-        live.update(&update("", "Open the component and rename the state variable today"));
-        let next = live.update(&update("", "Open the component and rename the state variable today please"));
+        let next = settled(&mut live, &update("", "Open the component and rename the state"));
         assert_eq!(next, " state");
         assert_eq!(
             live.finish("Open the component and rename the state variable today please."),

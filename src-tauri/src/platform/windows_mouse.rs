@@ -9,7 +9,10 @@
 //!
 //! All state lives on the hook's thread, so there are no locks, and the callback returns in microseconds.
 use super::{Sink, button, keys::desktop_visible, running};
-use crate::button::{self as click, Machine};
+use crate::{
+    button::{self as click, Machine},
+    log,
+};
 use std::{
     cell::RefCell,
     sync::atomic::{AtomicU32, Ordering},
@@ -105,10 +108,18 @@ fn run(sink: Sink) {
     // The hook is called from inside GetMessageW.
     // SAFETY: the pointer is valid for the call.
     while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
-        match message.message {
+        // A panic must not end the thread, and the mouse button with it.
+        let handled = log::survive("mouse watcher", || match message.message {
             WM_TIMER => drop(with(Watcher::tick)),
             CHANGED => drop(with(Watcher::refresh)),
             _ => {}
+        });
+        if !handled {
+            with(|w| {
+                let action = w.machine.lost();
+                w.act(action);
+                w.retime();
+            });
         }
     }
     THREAD.store(0, Ordering::Release);

@@ -1,0 +1,6 @@
+# Here rather than in src-tauri: Cargo looks for this from the folder it is run in upwards, and the checks run here.
+[env]
+# The processor instructions transcribe.cpp (English Plus) is compiled for, so that a build does not depend on the
+# computer that made it. VoiceFlow doesn't offer or load the model on an x86 processor without them (plus.rs).
+# They concern x86 only: on Apple silicon they are ignored.
+TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON"

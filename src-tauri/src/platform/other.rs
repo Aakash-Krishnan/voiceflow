@@ -40,6 +40,14 @@ pub fn front_window() -> Option<(usize, bool)> {
     None
 }
 
+pub fn os_version() -> String {
+    std::env::consts::OS.into()
+}
+
+pub fn reveal(_file: &std::path::Path) -> bool {
+    false
+}
+
 pub struct Mute;
 
 impl Mute {

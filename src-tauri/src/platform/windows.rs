@@ -5,7 +5,7 @@ use crate::{
 };
 use arboard::SetExtWindows;
 use enigo::Key;
-use std::sync::atomic::Ordering;
+use std::{os::windows::process::CommandExt, sync::atomic::Ordering};
 use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
@@ -172,6 +172,40 @@ pub fn front_window() -> Option<(usize, bool)> {
         GetWindowThreadProcessId(window, Some(&mut process));
         (!window.is_invalid()).then_some((window.0 as usize, process == std::process::id()))
     }
+}
+
+/// The system's version. Asked of `RtlGetVersion`, which, unlike the documented call, gives it whatever the program's
+/// manifest says.
+pub fn os_version() -> String {
+    /// `OSVERSIONINFOW`.
+    #[repr(C)]
+    struct Version {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform: u32,
+        service_pack: [u16; 128],
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(version: *mut Version) -> i32;
+    }
+    let size = size_of::<Version>() as u32;
+    let mut version = Version { size, major: 0, minor: 0, build: 0, platform: 0, service_pack: [0; 128] };
+    // SAFETY: the structure is laid out as the call expects, has its size set and is valid for writing.
+    if unsafe { RtlGetVersion(&mut version) } != 0 {
+        return "Windows".into();
+    }
+    format!("Windows {}.{}.{}", version.major, version.minor, version.build)
+}
+
+/// Shows the file in Explorer.
+pub fn reveal(file: &std::path::Path) -> bool {
+    // Explorer reads its command line its own way: the quotes go around the path only.
+    let select = format!("/select,\"{}\"", file.display());
+    // Its exit code says nothing.
+    std::process::Command::new("explorer.exe").raw_arg(select).spawn().is_ok()
 }
 
 pub struct Mute(IAudioEndpointVolume);

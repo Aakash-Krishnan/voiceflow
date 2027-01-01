@@ -205,6 +205,8 @@ async function answer(cmd: string, args: Args): Promise<unknown> {
       return structuredClone(state.downloads);
     case "bar_ready":
       return barState();
+    case "show_log":
+      return;
     case "startup_problem":
       return state.startupProblem;
     case "devices":

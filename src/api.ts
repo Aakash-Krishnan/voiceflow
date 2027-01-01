@@ -95,6 +95,7 @@ export const api = {
   setSpoken: (language: string, spoken: boolean) => invoke<void>("set_spoken", { language, spoken }),
   pauseShortcuts: (paused: boolean) => invoke<void>("pause_shortcuts", { paused }),
   startupProblem: () => invoke<string | null>("startup_problem"),
+  showLog: () => invoke<void>("show_log"),
   devices: () => invoke<string[]>("devices"),
   packs: () => invoke<Pack[]>("packs"),
   downloads: () => invoke<Downloads>("downloads"),

@@ -1,5 +1,9 @@
 import type { Pack } from "./api";
 
+/** The bigger English model, chosen like a language. Rust treats what is dictated in it as English. */
+export const PLUS = "en-plus";
+export const plusNote = "More accurate than English. English only, and uses about 1 GB of memory.";
+
 export const isMac = typeof navigator !== "undefined" && navigator.userAgent.includes("Mac");
 
 /** "Ctrl+Shift+Space" as the key names on this keyboard. */
@@ -47,6 +51,7 @@ export function languageOptions(packs: readonly Pack[]) {
 
 /** A language's name in that language, such as "Deutsch", or null if there is none to be had. */
 export function ownName(code: string): string | null {
+  if (code === PLUS) return null;
   // Those Edge has no name for, or none that fits this variant.
   const known: Record<string, string> = {
     "uz-Cyrl": "ўзбек",
@@ -111,7 +116,9 @@ const base = (code: string) => code.split(/[-_]/)[0];
  * different. It needs two.
  */
 export function detectable(spoken: readonly string[], options: ReturnType<typeof languageOptions>): string[] {
-  const ready = spoken.filter((code) => options.some((o) => o.code === code && o.pack.installed));
+  const here = spoken.filter((code) => options.some((o) => o.code === code && o.pack.installed));
+  // Auto-detect knows only English: with English Plus, that is what English means.
+  const ready = here.filter((code) => code !== "en" || !here.includes(PLUS));
   return ready.filter((code, i) => ready.findIndex((other) => base(other) === base(code)) === i);
 }
 
@@ -122,6 +129,7 @@ export const autoName = (candidates: readonly string[]) =>
 /** A few letters for a language, to fit on the pill. */
 export function shortCode(code: string): string {
   const own: Record<string, string> = {
+    [PLUS]: "EN+",
     "uz-Latn": "UZ",
     "uz-Latin-Russian": "UZ-R",
     "uz-Cyrl": "UZ-C",
@@ -146,6 +154,7 @@ export function shortCode(code: string): string {
 export function languageName(code: string): string {
   const names = new Intl.DisplayNames(["en"], { type: "language" });
   const own: Record<string, string> = {
+    [PLUS]: "English Plus",
     // Edge, which draws the app on Windows, has no name for this one.
     ba: "Bashkir",
     bn: "Bengali",
